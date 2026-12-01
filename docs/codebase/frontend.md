@@ -5,15 +5,15 @@
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | frontend |
-| 核对日期 | 2026-11-15（Asia/Shanghai） |
+| 核对日期 | 2026-12-01（设置与模型管理）；其他沿用 2026-11-15 |
 | 核对范围 | 2026-11-15 对照源码读过：`App.vue`、`router/`、`AppShell.vue` 与侧栏 / 命令面板、`stores/`、`api/`、`types/api.ts`、`ChatView.vue` 与 `components/chat/` 全部（含新增 `AnalysisCards.vue`）、`MatchBoard.vue` / `useMatch.ts`、`useRecordScope.ts`、`SettingsView.vue`、各组件文件头，以及旧文件的引用情况。未逐行重读：`components/stats/`、记录详情、记忆页交互和 `styles/`，沿用 2026-11-13 / 11-14 记录 |
-| 实现状态 | 部分实现：真实模型聊天（逐段显示、服务端分析卡）、比赛与盘口页、运行状态与本机显示偏好可用；记录、统计、记忆只有界面和虚构演示数据；正式预测保存、赛果、复盘保存和后台配置管理未实现 |
+| 实现状态 | 部分实现：真实模型聊天（逐段显示、服务端分析卡）、比赛与盘口页、运行状态、本机显示偏好与聊天模型管理可用；记录、统计仍用虚构演示；记忆默认连本机 API，演示需显式进入；正式预测保存、赛果和复盘保存未实现 |
 | 验证程度 | 本轮运行验证：2026-11-15 构建通过，聊天分析卡在浏览器里连真实盘口核对过。其余页面为历史验证（2026-11-13 / 11-14，模拟接口），本轮未重测 |
 | Git 基准 | HEAD `03881cc`（分析卡在此提交），`frontend/` 无未提交改动 |
 
 ## 负责什么
 
-Vue 3 显示页面，TypeScript 检查数据和代码，Vue Router 管页面地址。前端负责：内页外壳与导航、运行状态显示、真实模型聊天及本次打开网站期间的对话、比赛与盘口页、本机显示偏好；预测记录、效果统计、长期记忆三页的界面和计算也在前端，但数据目前只有演示数据。聊天在 `/`，比赛在 `/matches`；卡片选场后只把比赛与平台标识带进聊天，报价由后端读取。
+Vue 3 显示页面，TypeScript 检查数据和代码，Vue Router 管页面地址。前端负责：内页外壳与导航、运行状态显示、真实模型聊天及本次打开网站期间的对话、比赛与盘口页、本机显示偏好；预测记录和效果统计仍使用演示数据；长期记忆可读取并管理本机库，演示只在页面显式开启。聊天在 `/`，比赛在 `/matches`；卡片选场后只把比赛与平台标识带进聊天，报价由后端读取。
 
 不在本块：启动页 `/welcome` 与篮球比赛见 [frontend-game](frontend-game.md)；调用日志页 `/logs` 见 [调用日志](logs.md)。
 
@@ -37,7 +37,7 @@ Vue 3 显示页面，TypeScript 检查数据和代码，Vue Router 管页面地�
 | [useRecordScope.ts](../../frontend/src/composables/useRecordScope.ts) / [RecordFilters.vue](../../frontend/src/components/records/RecordFilters.vue) | `filters` / `records` / `query` / `reset` | 记录与统计共用筛选，经地址参数跨页携带 |
 | [domain/](../../frontend/src/domain/settlement.ts) | `settle` / `summarize` / `equityCurve` | 按需求文档第 13、14 节结算赢输走盘、固定 1 单位模拟盈亏、命中率与 95% 区间、ROI、覆盖率；不依赖界面 |
 | [MemoryView.vue](../../frontend/src/views/MemoryView.vue) / [components/memory/](../../frontend/src/components/memory/MemoryRack.vue) | `MemoryRack` / `MemoryInspector` | 长期记忆机柜、子块详情与操作、维护记录 |
-| [SettingsView.vue](../../frontend/src/views/SettingsView.vue) | `recheck` / `bookmakers` / `restore` | 运行状态、只读后台规则、本机显示偏好 |
+| [SettingsView.vue](../../frontend/src/views/SettingsView.vue) / [ModelSettings.vue](../../frontend/src/components/settings/ModelSettings.vue) | `recheck`、`restore`、`ModelSettings` | 运行状态、本机显示偏好和聊天模型配置 |
 | [demo/](../../frontend/src/demo/league.ts) | `demoBoard` / `demoRecords` / `demoMemory` / `demoTranscript` | 虚构“沙盘联赛”：十支球队、“演示平台 A–F”、盘口快照、约四个月记录、记忆块、示例对话，固定种子生成 |
 | [components/common/](../../frontend/src/components/common/SideDrawer.vue) / [styles/](../../frontend/src/styles/tokens.css) | `SideDrawer` / `DemoRibbon` / `EmptyState` / `TeamMark` / `tokens.css` / `ui.css` | 焦点不外漏的抽屉、演示提示带、空状态、球队铭牌；设计变量与共用面板、按钮、表格 |
 | [vite.config.ts](../../frontend/vite.config.ts) / [package.json](../../frontend/package.json) | `proxy` / `scripts` | 开发与预览时 `/api` 转到后端（默认 `http://127.0.0.1:8000`）；`build` = `vue-tsc --noEmit` + `vite build` |
@@ -61,14 +61,16 @@ Vue 3 显示页面，TypeScript 检查数据和代码，Vue Router 管页面地�
 | 比赛与盘口 | 进入页面读一次本机快照；按北京时间筛选今天、明天、近 7 天（默认）、全部；“下一场开赛”带倒计时；盘口分布条只归类计数，不求平均；全部报价抽屉；卡片默认平台先看偏好，没有时用数据源第一家；“更新盘口”手动触发，60 秒冷却，成功时显示消耗的 credits；失败保留原快照并附调用编号；没有真实比赛且演示打开时用演示盘口 | `MatchBoard.vue`、`NextTip.vue`、`LineStrip.vue`、`MatchDrawer.vue`、`useMatch.ts` |
 | 预测记录 | 演示记录；共同筛选（时间 7 / 30（默认）/ 90 天 / 全部、玩法、来源（默认赛前记录）、判断来源（默认系统）、策略），最近 N 天按北京时间、全部时间含待开赛；另有结果与球队搜索；详情抽屉分盘口、判断、依据、复盘（含结算算式），演示笔记只读；CSV 严格对应可见列表并带虚构标记 | `RecordsView.vue`、`RecordDrawer.vue`、`csv.ts`、`useRecordScope.ts` |
 | 效果统计 | 与记录共用数据与计算：命中率与区间、净盈亏、ROI、覆盖率（并成一条仪表带）、结算分布、周表现、策略对比；累计盈亏图按结算日累计，上面一张整体，未按玩法筛选时下面再画让分、大小分两张小图，直接标出期末、最高、最低、最大回撤，悬停或 ←/→/Home/End 逐日查看，几张图同步，窄于 560 像素时读数移到图下方 | `StatisticsView.vue`、`components/stats/`、`equity.ts` 的 `toSteps` / `extremesOf` |
-| 长期记忆 | 仅界面：父块机柜、子块详情，可修改（存新版本）、停用、确认候选、忘记（可撤销）、维护记录；演示内容只在本页内存 | `MemoryView.vue`、`MemoryRack.vue`、`MemoryInspector.vue` |
-| 设置 | 运行状态（含后端往返毫秒）可一键重查，只读本机后端；赔率格式、默认平台、动态背景、演示数据即时生效并存 localStorage，可恢复默认；后台规则只读 | `SettingsView.recheck` / `restore`、`preferences.ts` |
+| 长期记忆 | 默认使用本机 API：列表、详情、加载/空/错误、编辑/确认/停用/忘记/恢复、维护记录及来源聊天编号；显式演示只保存在本页内存 | [MemoryView.vue](../../frontend/src/views/MemoryView.vue) · [memory.ts](../../frontend/src/api/memory.ts) |
+| 设置 | 运行状态（含后端往返毫秒）可一键重查，只读本机后端；赔率格式、默认平台、动态背景、演示数据即时生效并存 localStorage，可恢复默认；本机开发可在模型管理中保存、编辑、切换、删除聊天模型配置，或使用后台默认 | `SettingsView.recheck` / `restore`、`preferences.ts`、`ModelSettings.vue` |
 | 演示数据 | `DEFAULTS.demo = 'auto'`（用户确认保留）；设置、提示带、命令面板、各页按钮共同控制；比赛页有真实数据时优先真实；关闭后记录、统计、记忆为空 | `stores/demo.ts`、`stores/records.ts` |
 | 界面样式 | 暗室取向：近墨色底，冷光强调（变量仍叫 `--cyan`）、黄铜提醒（仍叫 `--amber`），圆角 2–3 像素，读数用 `--font-num`；不用外发光、渐变字、斜切色块，眉题为“序号 + 工位名”；只留承载信息的动效；全息感留在起始画面战术板、下一场开赛投影、面板四角标记和选中亮线 | `styles/tokens.css`、`ui.css`、各组件样式块 |
 | 调用日志 | 见 [调用日志](logs.md) | `LogsView.vue`、`components/logs/` |
 | 未接入的旧文件 | `features/reviews/`、`features/statistics/`、`data/recordPreview.ts` 不被任何路由或页面引用；`shell/countUp.ts` 的 `useCountUp` 与 `client.ts` 的 `postJson` 已导出但没有调用方 | 2026-11-15 全文搜索引用 |
 
 ## 验证记录
+
+2026-12-01：`make build` 完成，隔离本机浏览器走真实配置 API 验证预设、自定义保存、刷新读回、启用、恢复后台默认、删除及键盘退出。检查了 1280 像素宽桌面、390 像素宽窄屏和短屏键盘滚动。供应商使用测试数据。
 
 | 日期 | 方式或命令 | 实际结果与边界 |
 | --- | --- | --- |
@@ -90,7 +92,7 @@ Vue 3 显示页面，TypeScript 检查数据和代码，Vue Router 管页面地�
 - “后端已连接”只代表健康检查成功；“模型已配置”不是在线探测，打开页面不会调用付费模型。
 - 模型读的是保存的快照，不会自动更新外部盘口；没有完整赛程、实时比分或伤病查询。分析卡由后端按固定规则计算，前端只显示，不做判断。
 - 对话只在本次打开网站期间保留（切页保留，刷新丢失）；没有停止生成。
-- 记录、统计、记忆只用虚构数据；正式预测保存、赛果接口、复盘保存、多人隔离未实现。模拟金额按每次 1 单位，不代表真实资金。设置只保存本机显示偏好。
+- 记录、统计、记忆只用虚构数据；正式预测保存、赛果接口、复盘保存、多人隔离未实现。模拟金额按每次 1 单位，不代表真实资金。模型管理限本机开发模式。显示偏好仍保存在浏览器中。
 - 开发预览转发不等于生产部署方案。界面未经负责人或美术评审；未在手机实机、Safari、Firefox 上全面验证；没有 Bahnschrift 时读数字体退回正文字体。
 - 手机宽度下侧栏底部区域隐藏，`/logs` 只能输入地址进入。
 - `TeamMark.vue` 文件头注释仍写“斜切牌子”，样式已是左侧队色的平铭牌；属注释过时，未改代码。

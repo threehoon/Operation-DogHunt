@@ -99,7 +99,7 @@
 
 **整季实力**（`season.py`）
 - 赛季从 8 月算起；只用常规赛。同一份数据至少隔 6 小时才更新。
-- 第一次取整季；之后从最后一个有比分日期的前 3 天取到今天，增量更新。目录名精确到微秒。记录含 season、season_type、through、games。
+- 第一次取整季；之后从最后一个有比分日期的前 3 天取到今天，增量更新。目录名精确到微秒。记录含 season、season_type、through、games。2026-12-01 仅核对整季快照：新增 `capture_completed_at`（全部比分请求返回后的时间），原 `fetched_at` 继续表示请求开始时间并用于刷新限频；[让分试点](spread-pilot.md)用完成时间核对赛前资料。
 - `ratings`：已结束比赛少于 30 场时返回 None。
   - 用 SRS 式迭代（最多 500 轮，每轮走半步）；home_edge 为主队平均净胜分。
   - 每队输出 games、wins、losses、avg_margin、rating、schedule_strength、rank、last_5。

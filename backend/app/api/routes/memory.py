@@ -1,4 +1,4 @@
-"""长期记忆的只读接口（开发文档 P3.3）。编辑、停用、忘记、恢复接口在 P6.4/P7 再加。
+"""长期记忆列表、详情与本机管理操作。
 
 同步路由，由 FastAPI 放进线程池；读写都经 app.repositories.memory，这里不写 SQL。
 数据库连不上、连接串无效或还没迁移时返回 503，detail 只说明原因类别，不带连接串和密码；脱敏后的原因写日志。
@@ -8,14 +8,18 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core import applog
 from app.db.session import URL_ERRORS, _short_error, get_engine, session_scope
 from app.repositories import memory as repo
+from app.services.memory.actions import MemoryConflict, MemoryEdit, change_child
 from app.schemas.memory import (
     BlockStatus,
     MaintenanceEntryOut,
@@ -88,3 +92,52 @@ def get_memory_child(child_id: str) -> MemoryChildOut:
     if child is None:
         raise HTTPException(status_code=404, detail="没有找到这条记忆；它可能已被永久删除，或 id 写错了。")
     return child
+
+
+class _Mutation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["edit", "disable", "forget", "restore", "confirm"]
+    title: str | None = Field(default=None, max_length=40)
+    body: str | None = Field(default=None, max_length=300)
+    version: int | None = Field(default=None, ge=1)
+
+
+@router.post("/children/{child_id}/actions", response_model=MemoryChildOut, summary="编辑、停用、忘记、恢复或确认记忆")
+async def mutate_memory_child(child_id: str, request: Request) -> MemoryChildOut:
+    # Do not accept HTML form or text/plain writes via a browser cross-origin simple request.
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "记忆操作必须使用 JSON。")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > 4096:
+            raise HTTPException(413, "记忆操作内容过长。")
+        raw.extend(chunk)
+    try:
+        data = _Mutation.model_validate_json(raw)
+    except ValidationError:
+        raise HTTPException(422, "记忆操作或字段格式不正确。") from None
+    edit = None
+    if data.action == "edit":
+        if data.title is None or data.body is None or data.version is None:
+            raise HTTPException(422, "编辑需提供标题、正文和当前版本。")
+        edit = MemoryEdit(data.title, data.body, data.version)
+    elif {"title", "body", "version"} & data.model_fields_set:
+        raise HTTPException(422, "只有编辑操作能修改标题或正文。")
+    try:
+        await run_in_threadpool(get_engine)
+    except URL_ERRORS as exc:
+        raise _unavailable(exc) from None
+    try:
+        row = await run_in_threadpool(change_child, child_id, data.action, edit=edit)
+    except LookupError:
+        raise HTTPException(404, "没有找到这条记忆。") from None
+    except (MemoryConflict, IntegrityError):
+        raise HTTPException(409, "记忆状态或版本有冲突，请重新读取后再操作。") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except repo.DATABASE_UNAVAILABLE_ERRORS as exc:
+        raise _unavailable(exc) from None
+    jobs = getattr(request.app.state, "memory_jobs", None)
+    if jobs is not None:
+        jobs.wake_reconcile.set()
+    return MemoryChildOut.from_row(row)

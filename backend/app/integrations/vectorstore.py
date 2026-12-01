@@ -572,10 +572,15 @@ class MilvusVectorStore:
     # ---- 写入与删除
 
     def _upsert(self, alias: str, rows: list[dict[str, Any]], timeout: float | None) -> int:
-        if rows:
-            # upsert 在 pymilvus 内部还会读一次集合结构，那一步不接收 retry_times，只能用 int 超时限住重试时间。
-            self._call("upsert", timeout, lambda c, t: c.upsert(alias, rows, timeout=rpc_timeout(t)))
-        return len(rows)
+        if not rows:
+            return 0
+        # upsert 在 pymilvus 内部还会读一次集合结构，那一步不接收 retry_times，只能用 int 超时限住重试时间。
+        result = self._call("upsert", timeout, lambda c, t: c.upsert(alias, rows, timeout=rpc_timeout(t)))
+        # pymilvus 的 OmitZeroDict 会省略值为零的项；未确认的写入不能标成已索引。
+        count = result.get("upsert_count", 0) if isinstance(result, dict) else None
+        if type(count) is not int or not 0 <= count <= len(rows):
+            raise VectorStoreError("Milvus 写入确认数量无效。")
+        return count
 
     def _delete(self, alias: str, ids: Iterable[str], timeout: float | None) -> None:
         # 不用 delete(ids=...)：pymilvus 用单引号直接拼 ids，不转义。这里自己按白名单拼表达式，也省掉一次读结构。

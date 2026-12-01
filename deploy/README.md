@@ -2,7 +2,7 @@
 
 `compose.dev.yml` 在本机用 Docker 起四个容器：PostgreSQL（关系库）、Milvus standalone（向量库），以及 Milvus 依赖的 etcd（元数据）和 MinIO（段文件）。前后端仍在宿主机运行（`make backend`、`make frontend`）。方案与阶段进度见 [数据库与向量库接入开发文档](../docs/plans/2026-11-15-数据库与向量库接入开发文档.md)。
 
-当前状态（2026-11-17）：后端连接 PostgreSQL（迁移到 `0002`，有五张记忆表和只读接口 `GET /api/v1/memory`）和 Milvus（`make memory-init` 建两个 v1 集合与别名），就绪检查 `GET /api/v1/health/storage` 报两者的真实状态。记忆还没有被聊天使用（P5 起）。Postgres 或 Milvus 停了后端照常启动，聊天和盘口不受影响，就绪检查显示 `degraded`。
+当前状态（2026-11-17）：后端连接 PostgreSQL（迁移到 `0002`，有五张记忆表和只读接口 `GET /api/v1/memory`）和 Milvus（`make memory-init` 建两个 v1 集合与别名），就绪检查 `GET /api/v1/health/storage` 报两者的真实状态。聊天可选读记忆（P5.1–P5.3），默认关闭。Postgres 或 Milvus 停了后端照常启动，聊天和盘口继续工作，就绪检查显示 `degraded`；若仅语义检索失败，仍可注入数据库中合适的固定偏好。
 
 ## 一览
 
@@ -108,7 +108,7 @@ docker compose --env-file backend/.env -f deploy/compose.dev.yml \
   exec -T postgres pg_restore --clean --if-exists -U doghunt -d doghunt < ~/doghunt-backups/doghunt-2026-11-16.dump
 ```
 
-把文件名换成实际的备份。P6 完成后，恢复完还要从 Postgres 重建向量：`cd backend && uv run --locked python -m app.services.memory rebuild`（**现在还没有这个命令**）。
+把文件名换成实际的备份。保持后端停止，核对当前目录与目标库后，再重建派生索引：如果 Milvus 卷或集合也丢失，先用 `make memory-init` 创建缺失集合和别名（不要用 `--force`）；然后在 `backend` 执行 `uv run --locked python -m app.services.memory rebuild`。命令只重建当前别名下的索引，不换集合。确认退出为 0 后启动后端，用备份前记录的查询和记忆列表复核；如果向量服务不可用，先修服务，不要为重试删关系库或运行 `down -v`。先用下文隔离演练验证流程，不直接拿日常库做测试。
 
 ## 重置（删除全部数据）
 
@@ -124,6 +124,47 @@ docker compose --env-file backend/.env -f deploy/compose.dev.yml \
 3. 再 `make storage-up` 会用 `backend/.env` 当前的密码重新建库。
 
 升级镜像不要用 `down -v`：先备份，再改 tag、`up -d`、跑迁移、重建向量，最后核对。
+
+## 隔离 PostgreSQL 备份恢复演练
+
+装有本机 PostgreSQL 客户端及服务端命令、已完成后端依赖安装时，从仓库根目录运行：
+
+```sh
+python3 scripts/test_memory_postgres.py
+```
+
+[验收脚本](../scripts/test_memory_postgres.py)启动独立临时库，使用随机环回端口和临时凭证；跑完停止实例，不读写日常库，不下载依赖或权重。真实 `pg_dump -Fc` 的归档恢复到另一个新库，随后从空的本地假向量索引重建并对比召回。核对迁移版本、A → B → A 版本链和已忘记条目的隐藏状态。此命令默认用假向量；下文的严格流程会将同一个恢复用例接到独立的真实 Milvus，先清空本轮向量，再重建并核对召回。两种模式都用确定性测试嵌入。
+
+## 严格 Milvus 验收
+
+Docker Desktop 启动后，从仓库根目录执行下面的命令。使用本机 Docker Desktop 和已经缓存的镜像；用随机 Compose 项目名创建独立卷和网络，不读日常环境文件、不启动 Postgres。端口与日常默认端口不同；如果被其他程序占用，换未使用的本机端口再试，不停别的服务。
+
+```sh
+(
+  set -eu
+  export DOGHUNT_DB_PASSWORD=unused-in-milvus-check
+  export DOGHUNT_MILVUS_PORT=29530 DOGHUNT_MILVUS_HEALTH_PORT=29091
+  run_id=$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])')
+  compose_check() {
+    docker --context desktop-linux compose --env-file /dev/null \
+      -p "doghunt-milvus-check-$run_id" -f deploy/compose.dev.yml "$@"
+  }
+  trap 'compose_check down' EXIT
+  compose_check up --pull never --wait --wait-timeout 180 milvus
+  (
+    cd backend
+    DOGHUNT_TEST_MILVUS_URI="http://127.0.0.1:$DOGHUNT_MILVUS_PORT" \
+      DOGHUNT_TEST_REQUIRE_MILVUS=1 uv run --offline --locked --no-sync python -m unittest \
+        discover -s tests -p 'test_vector_integration.py' -v
+  )
+  DOGHUNT_TEST_RESTORE_MILVUS_URI="http://127.0.0.1:$DOGHUNT_MILVUS_PORT" \
+    python3 scripts/test_memory_postgres.py
+)
+```
+
+如果用的是 Colima 或其他本机 Docker，把上下文名称换为已确认指向本机的对应名称。试验结束只停止本轮容器、保留测试卷；要删除时，先按实际随机项目名核对目标卷。此命令不会拉镜像；缺少镜像时先确认允许下载，再准备镜像。
+
+严格检查不使用日常端点，未提供地址或连不上会失败。它只使用每次运行独立命名的别名和集合；新增场景从空集合重建后比对召回，并验证忘记立即隐藏、维护后移除实际向量。检索测试使用确定性嵌入，不测 BGE-M3 质量。
 
 ## 排错
 

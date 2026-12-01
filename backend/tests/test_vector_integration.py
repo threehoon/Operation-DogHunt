@@ -1,28 +1,39 @@
-"""真实 Milvus 集成测试（P4.4）：DOGHUNT_TEST_INTEGRATION=1 时才运行；连不上 Milvus 时 skip，不算失败。
+"""真实 Milvus：普通集成显式开启，严格验收连接失败不可跳过。
 
-只用独立的测试别名和版本（doghunt_test_memory_child / doghunt_test_memory_parent，版本 itest、itest2），
-不碰正式别名 doghunt_memory_*；开始前和结束后都删掉测试别名和集合。地址读 backend/.env 的 DOGHUNT_MILVUS_URI
-（默认 http://127.0.0.1:19530）。运行：
+测试只改本轮随机前缀下的别名和版本（itest、itest2），不碰正式别名。
+严格验收必须设置 DOGHUNT_TEST_REQUIRE_MILVUS=1 与 DOGHUNT_TEST_MILVUS_URI（独立实例，
+不继承日常端点或令牌）。普通本地开发也可沿用已有地址，连不上时跳过：
 
     cd backend && DOGHUNT_TEST_INTEGRATION=1 uv run --locked python -m unittest discover -s tests \\
         -p 'test_vector_integration.py' -v
 """
 
 import _isolation  # noqa: F401  先于任何 app 模块
+import asyncio
 import io
 import os
 import time
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from app.core.config import get_settings
+from app.db.session import session_scope
 from app.integrations import vectorstore as vs
 from app.integrations.vectorstore import ChildVector, MilvusVectorStore, ParentVector
+from app.repositories import memory as repo
 from app.services.memory import vector_init
+from app.services.memory.actions import change_child
+from app.services.memory.maintenance import reconcile
+from app.services.memory.recall import recall_memory
+from test_memory_store import add_child, temp_database
 
-ENABLED = os.environ.get("DOGHUNT_TEST_INTEGRATION") == "1"
+REQUIRED = os.environ.get("DOGHUNT_TEST_REQUIRE_MILVUS") == "1"
+ENABLED = REQUIRED or os.environ.get("DOGHUNT_TEST_INTEGRATION") == "1"
+TEST_URI = os.environ.get("DOGHUNT_TEST_MILVUS_URI", "").strip()
 DIM = 8
-CHILD_ALIAS, PARENT_ALIAS = "doghunt_test_memory_child", "doghunt_test_memory_parent"
+RUN_PREFIX = f"doghunt_test_memory_{uuid4().hex[:12]}_"
+CHILD_ALIAS, PARENT_ALIAS = RUN_PREFIX + "child", RUN_PREFIX + "parent"
 VERSIONS = ("itest", "itest2")
 TEST_ENV = {
     "DOGHUNT_VECTORSTORE_PROVIDER": "milvus",
@@ -53,28 +64,32 @@ def child(id_: str, vector: list[float], **kwargs) -> ChildVector:
 class MilvusIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.env = patch.dict(os.environ, TEST_ENV)
-        cls.env.start()
+        if REQUIRED and not TEST_URI:
+            raise RuntimeError("严格门禁需要 DOGHUNT_TEST_MILVUS_URI 指向隔离实例；不会尝试连接日常配置。")
+        env = dict(TEST_ENV)
+        if TEST_URI:
+            env.update(DOGHUNT_MILVUS_URI=TEST_URI, DOGHUNT_MILVUS_TOKEN="", DOGHUNT_MILVUS_DB_NAME="default")
+        cls.enterClassContext(patch.dict(os.environ, env))
         get_settings.cache_clear()
+        cls.addClassCleanup(get_settings.cache_clear)
         try:
-            cls.admin = vs.new_client(get_settings())
+            settings = get_settings()
+            cls.admin = vs.new_client(settings)
+            cls.addClassCleanup(cls.admin.close)
             cls.admin.get_server_version()
-        except Exception as exc:  # noqa: BLE001  没有服务时跳过
-            cls.env.stop()
-            get_settings.cache_clear()
-            raise unittest.SkipTest(f"连不上 Milvus（{vs.safe_uri(get_settings().milvus_uri)}）：{vs.short_error(exc)}")
+        except Exception as exc:  # noqa: BLE001
+            message = f"连不上 Milvus：{vs.short_error(exc)}"
+            if REQUIRED:
+                raise RuntimeError(message) from None
+            raise unittest.SkipTest(message) from None
         cls.cleanup()
 
     @classmethod
     def tearDownClass(cls):
-        try:
-            cls.cleanup()
-            leftover = [n for n in cls.admin.list_collections() if n.startswith("doghunt_test_memory_")]
-            assert not leftover, leftover
-        finally:
-            cls.admin.close()
-            cls.env.stop()
-            get_settings.cache_clear()
+        cls.cleanup()
+        leftover = [n for n in cls.admin.list_collections() if n.startswith(RUN_PREFIX)]
+        if leftover:
+            raise AssertionError(f"本轮测试集合仍有残留：{leftover}")
 
     @classmethod
     def cleanup(cls):
@@ -184,6 +199,37 @@ class MilvusIntegrationTests(unittest.TestCase):
                 get_settings.cache_clear()
         self.assertEqual(status.status, "down")
         self.assertIn("config dim=16", status.error)
+
+    def test_5_rebuild_and_forget_from_authoritative_sql(self):
+        self.cleanup()  # Only the current run's aliases and versioned collections.
+        code, output = self.run_init()
+        self.assertEqual(code, 0, output)
+        with temp_database():
+            self.addCleanup(vs.close_vector_store)
+            settings = get_settings().model_copy(update={"memory_mode": "on", "memory_parent_recall": "off",
+                                                         "memory_min_score": 0.99, "memory_timeout_ms": 2500})
+            store = vs.get_vector_store()
+            self.assertEqual(store.list_child_ids(), set())
+            with session_scope() as session:
+                repo.seed_parents(session)
+                parent = repo.get_parent_by_key(session, "review_notes")
+                note = add_child(session, parent.id, title="索引演练", body="核对回合差异。", kind="observation")
+            query = f"{note.title}\n{note.body}"
+
+            def recall_ids():
+                result = asyncio.run(recall_memory(settings, query, ""))
+                self.assertIn(result.reason, (None, "empty"))
+                return [item.id for item in result.notes]
+
+            first = reconcile(settings, full=True)
+            self.assertEqual((first.indexed, first.failed), (6, 0))
+            self.wait_for(recall_ids, [note.id], "关系库重建后应恢复实际语义检索")
+            change_child(note.id, "forget")
+            self.assertEqual(store.list_child_ids(), {note.id})  # Vector deletion has not run.
+            self.assertEqual(recall_ids(), [])  # SQL visibility is authoritative even with a stale vector.
+            final = reconcile(settings)
+            self.assertEqual((final.removed, final.failed), (1, 0))
+            self.assertEqual(store.list_child_ids(), set())
 
 
 if __name__ == "__main__":

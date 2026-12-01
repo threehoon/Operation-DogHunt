@@ -57,8 +57,8 @@ def load_season(root: Path | None = None) -> dict | None:
 
 def refresh_season(root: Path | None = None, now: datetime | None = None) -> str:
     """取数失败保留旧文件；返回一句结果给日志。"""
-    now = now or datetime.now(timezone.utc)
-    today = now.astimezone(EASTERN).date()
+    requested = now if now is not None else datetime.now(timezone.utc)
+    today = requested.astimezone(EASTERN).date()
     season = season_start_year(today)
     try:
         key = balldontlie.load_key()
@@ -66,7 +66,7 @@ def refresh_season(root: Path | None = None, now: datetime | None = None) -> str
             return f"未配置 {balldontlie.KEY_NAME}，跳过整季比分"
         old = load_season(root)
         if old and old["season"] == season:
-            age = now - datetime.fromisoformat(old["fetched_at"].replace("Z", "+00:00"))
+            age = requested - datetime.fromisoformat(old["fetched_at"].replace("Z", "+00:00"))
             if age < timedelta(hours=MIN_REFRESH_HOURS):
                 return f"整季比分 {age.seconds // 60} 分钟前已更新，本次跳过"
         finals = [g["date"] for g in old["games"] if "home_score" in g] if old and old["season"] == season else []
@@ -80,10 +80,12 @@ def refresh_season(root: Path | None = None, now: datetime | None = None) -> str
             games = regular_games(balldontlie.fetch_season_games(key, season, None, today.isoformat()))
             mode = "全季"
         games.sort(key=lambda g: (g["date"], g["home"]))
-        fetched = now
-        folder = (root or SEASON_ROOT) / (fetched.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid.uuid4().hex[:8])
+        folder = (root or SEASON_ROOT) / (requested.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid.uuid4().hex[:8])
         folder.mkdir(parents=True, exist_ok=False)
-        record = {"provider": "BALLDONTLIE", "fetched_at": fetched.isoformat(timespec="seconds").replace("+00:00", "Z"),
+        # Preserve the request timestamp for refresh throttling; the pilot needs data availability.
+        completed = now if now is not None else datetime.now(timezone.utc)
+        record = {"provider": "BALLDONTLIE", "fetched_at": requested.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                  "capture_completed_at": completed.isoformat(),
                   "season": season, "season_type": "regular", "through": today.isoformat(), "games": games}
         with (folder / "season.json").open("x", encoding="utf-8") as output:
             json.dump(record, output, ensure_ascii=False, indent=1)

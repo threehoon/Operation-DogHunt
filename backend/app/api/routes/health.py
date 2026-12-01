@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from app import __version__
 from app.core.config import Settings, get_settings
 from app.db.session import check_database
+from app.integrations.embeddings import embedding_state
 from app.integrations.vectorstore import get_vector_store
 from app.schemas.health import ComponentHealth, DatabaseHealth, HealthResponse, MilvusHealth, StorageHealthResponse
 
@@ -30,7 +31,7 @@ def storage_health() -> StorageHealthResponse:
 
     整体 degraded 当且仅当：database=down，或 milvus 为 down（连不上、超时、维度不符、集合未加载）
     或 not_initialized（别名不存在，要先 make memory-init）。milvus=fake（DOGHUNT_VECTORSTORE_PROVIDER=fake）
-    如实标注但不计入；embedding 在 P5 前是 not_implemented，也不计入。
+    如实标注但不计入；嵌入只读进程内加载状态，不发请求，down 计入降级。
     同步路由，由 FastAPI 放进线程池；Milvus 连不上时最多等 DOGHUNT_MILVUS_TIMEOUT_SECONDS。
     """
     db = check_database()
@@ -52,10 +53,11 @@ def storage_health() -> StorageHealthResponse:
         error=vector.error,
         detail=vector.detail,
     )
-    degraded = not db.ok or vector.status in MILVUS_DEGRADED
+    embedding_status, embedding_detail = embedding_state()
+    degraded = not db.ok or vector.status in MILVUS_DEGRADED or embedding_status == "down"
     return StorageHealthResponse(
         status="degraded" if degraded else "ok",
         database=database,
         milvus=milvus,
-        embedding=ComponentHealth(status="not_implemented", detail="嵌入接入在开发文档 P5"),
+        embedding=ComponentHealth(status=embedding_status, detail=embedding_detail),
     )

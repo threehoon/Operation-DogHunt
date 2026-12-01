@@ -7,6 +7,7 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
+ModelProtocol = Literal["responses", "chat_completions", "anthropic_messages"]
 
 
 class Settings(BaseSettings):
@@ -24,7 +25,9 @@ class Settings(BaseSettings):
     model_base_url: str = ""
     model_api_key: SecretStr = SecretStr("")
     model_name: str = ""
-    model_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh"] = "high"
+    model_protocol: ModelProtocol = "responses"
+    model_profiles_path: Path = BACKEND_ROOT.parent / "data" / "app" / "model-settings.json"
+    model_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh"] | None = "high"
     model_extra_headers: SecretStr = SecretStr("{}")
     model_timeout_seconds: int = Field(default=120, ge=5, le=300)
     model_max_output_tokens: int = Field(default=4096, ge=128, le=16384)
@@ -58,6 +61,27 @@ class Settings(BaseSettings):
     vectorstore_provider: Literal["milvus", "fake"] = "milvus"
     # 向量维度，必须与 Milvus 集合一致（BGE-M3 为 1024）；不一致时初始化报错退出，不自动重建。
     embedding_dim: int = Field(default=1024, ge=1, le=32768)
+    embedding_provider: Literal["local", "http", "fake"] = "local"
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_device: Literal["cpu", "mps"] = "cpu"
+    embedding_batch_size: int = Field(default=8, ge=1, le=256)
+    embedding_max_tokens: int = Field(default=512, ge=1, le=8192)
+    embedding_http_url: str = ""
+    embedding_http_api_key: SecretStr = SecretStr("")
+    embedding_http_timeout_seconds: float = Field(default=10, gt=0, le=120)
+    # 默认关聊天记忆读取与自动抽取；定期整理已有记忆由独立开关控制。
+    memory_mode: Literal["off", "shadow", "on"] = "off"
+    memory_write: bool = False
+    memory_parent_recall: Literal["off", "boost", "filter"] = "off"
+    memory_recall_top_k: int = Field(default=8, ge=1, le=100)
+    memory_min_score: float = Field(default=0.35, ge=-1, le=1)
+    memory_budget_chars: int = Field(default=1500, ge=1, le=100000)
+    memory_timeout_ms: int = Field(default=800, ge=1, le=60000)
+    memory_query_context_chars: int = Field(default=200, ge=0, le=10000)
+    memory_write_queue_size: int = Field(default=5, ge=1, le=1000)
+    memory_shutdown_wait_seconds: float = Field(default=5, ge=0, le=60)
+    memory_maintenance_enabled: bool = True
+    memory_maintenance_hours: int = Field(default=24, ge=1, le=8760)
 
     @property
     def database_url(self) -> SecretStr:

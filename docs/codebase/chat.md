@@ -5,9 +5,9 @@
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | chat |
-| 核对日期 | 2026-11-15（Asia/Shanghai） |
+| 核对日期 | 2026-12-01（聊天模型选择与路由）；2026-11-18（P5 可选召回、提示注入与存档）；其余沿用 2026-11-15 |
 | 核对范围 | `services/chat`（service、context、prompt 包）、`prompts/chat`（modules、records、eval、锁文件）、`services/match_analysis`、`/chat` 与 `/chat/stream` 路由、相关测试；前端只核对了分析卡的读取入口 |
-| 实现状态 | 已实现：聊天每次只读已保存数据，服务端先算分析卡，模型解释分析卡；一次只处理一个聊天请求；没有长期记忆 |
+| 实现状态 | 已实现：聊天每次只读已保存数据，服务端先算分析卡，模型解释分析卡；一次只处理一个模型请求；可选记忆读取和聊天后自动抽取均默认关闭；打开抽取后，只有正常完成的聊天才排队，独立于聊天并发锁；抽取可能另计模型费用 |
 | 验证程度 | main 合并审查运行验证：177 项离线测试和提示词自检通过；真实模型回归为 2026-11-15 历史记录，本轮未调用模型 |
 
 ## 负责什么
@@ -23,7 +23,7 @@
 
 | 源码或配置 | 入口或关键符号 | 用途 |
 | --- | --- | --- |
-| [routes/chat.py](../../backend/app/api/routes/chat.py) | `POST /chat`、`POST /chat/stream`、`ClosingStreamingResponse` | 普通回复和流式回复；`_rejected` 记 `chat.rejected`；断开时在请求内关闭事件流 |
+| [routes/chat.py](../../backend/app/api/routes/chat.py) | `POST /chat`、`POST /chat/stream`、`ClosingStreamingResponse` | 普通回复、流式回复与断连清理。每次请求独立读取生效的聊天模型，切换后从下一次请求采用新模型 |
 | [service.py](../../backend/app/services/chat/service.py) | `_inflight`、`busy`、`_build`、`chat`、`prepare_stream`、`_finish` | 并发限制、组装资料、调用模型、发事件、写存档 |
 | [context/payload.py](../../backend/app/services/chat/context/payload.py) | `build_payload`、`odds_context`、`_trim`、`DETAIL_EVENT_LIMIT` | 选比赛、裁剪报价、拼各来源段落、调用分析卡 |
 | [context/teams.py](../../backend/app/services/chat/context/teams.py) | `find_focus`、`Focus`、`TEAM_ALIASES`、`TEAM_ABBR`、`STAR_PLAYERS` | 从问题里认球队、缩写和球员，决定看哪几场 |
@@ -42,13 +42,14 @@
 - 输入：`ChatRequest`（字段限制见 [backend.md](backend.md)）；可选 `selection`（`event_id`、`bookmaker_key`），由比赛页选场带入。
 - 读取的文件：最新盘口快照和历史快照、赛程、伤病、整季比分、球队效率，全部通过 `asyncio.to_thread` 读取；盘口状态不是 available 时只读盘口。
 - 输出：`/chat` 返回 `ChatResponse(reply, model, usage)`；`/chat/stream` 返回 SSE 事件流（见下节）；每次请求写一份聊天存档（见 [调用日志](logs.md)）。
+- 记忆查询取最后一条问题和前两条各至多 200 字（可配）；选场时只召回该场及全局记忆，语义故障保留独立的固定偏好。见 [存储子块](storage.md)。
 - 依赖：[backend.md](backend.md) 的 `request_model` / `stream_model`；[外部数据与后台取数](data-sources.md) 的读取函数和 `*_context`；前端读取方在 [frontend.md](frontend.md)。
 
 ## 请求流程与事件顺序
 
 1. 路由先查忙碌：已有聊天在处理 → 429；模型未配置 → 503。
 2. `_build` 读取资料、算分析卡、拼提示词。选场失效（409）或提示词无效（503）在开始流式回复前就返回 HTTP 错误。
-3. 提示词正文 = 静态提示词 + “当前北京时间：…” + 外部数据说明 + `<saved_odds_snapshot>…</saved_odds_snapshot>`（资料以紧凑 JSON 写入）。北京时间固定按 UTC+8 计算，因为 Windows 没有 tzdata。
+3. 提示词正文 = 静态提示词 + “当前北京时间：…” + 可选 `<memory_notes>` + 外部数据说明 + `<saved_odds_snapshot>`。北京时间固定按 UTC+8。`off` 不查存储；`shadow` 只记录召回指标；`on` 才注入经过转义的参考笔记。存档的 `instructions` 只留记忆 ID 与摘要校验；原请求和模型回答仍按原有规则保存。
 4. 流式事件，在 `async with _inflight` 内依次发出：
    - `analysis`：有分析卡时最先发，内容为 `{cards: [...]}`；
    - `delta`：每段文字一个，`{text}`；

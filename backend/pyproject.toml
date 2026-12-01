@@ -15,5 +15,8 @@ dependencies = [
     "uvicorn>=0.30,<1.0",
 ]
 
+[project.optional-dependencies]
+embed = ["sentence-transformers>=3,<6"]
+
 [tool.uv]
 package = false

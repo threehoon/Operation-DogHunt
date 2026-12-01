@@ -5,14 +5,14 @@
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | storage |
-| 核对日期 | 2026-11-17（Asia/Shanghai） |
+| 核对日期 | 2026-11-18（P5.1–P5.3；基准 `f2417ef` 加工作区改动；其他内容沿用历史验证） |
 | 核对范围 | P1：`deploy/compose.dev.yml`、`deploy/README.md`、`scripts/check_storage.py`、`Makefile` 的 `storage-*` 目标、`backend/.env.example`、`.gitignore` 的 `*.dump`。P2（2026-11-16，基准 `90b131c` 加未提交改动）：`backend/app/db/`、`core/config.py` 的 `db_*`、`main.py` 的启动检查、`routes/health.py` 的 `/health/storage`、`alembic.ini`、`migrations/`、`Makefile` 的 `db-*`、`tests/_isolation.py`、`test_db.py`、`test_memory_integration.py`；`backend/.env` 只核对了有非空 `DOGHUNT_DB_PASSWORD`，没有读其他值。P3、P4（2026-11-17，基准 `2f6eb9a` 加未提交改动）：`models/memory.py`、`migrations/versions/0002_memory_tables.py`、`repositories/memory.py`、`schemas/memory.py`、`api/routes/memory.py`、`api/router.py`、`services/memory/parents.py`、`__main__.py`、`vector_init.py`、`integrations/vectorstore.py`、`config.py` 的 Milvus 字段、`main.py` 的 Milvus 启动检查、`routes/health.py` 与 `schemas/health.py`、`tests/_isolation.py`、`Makefile` 的 `memory-*`、`backend/.env.example`、`pyproject.toml` 与 `uv.lock` 的 pymilvus 及传递依赖；另外只读查了日常库和 Milvus 的当前状态 |
-| 实现状态 | 部分实现：开发编排、使用说明、检查脚本（[开发文档](../plans/2026-11-15-数据库与向量库接入开发文档.md) P1）；后端连接 PostgreSQL、Alembic 迁移、存储就绪接口（P2）；五张记忆表、仓储、只读记忆接口、固定父块种子（P3）；Milvus 封装与假实现、集合初始化、启动检查、`/health/storage` 真实 Milvus 状态（P4）。嵌入、召回、写入、维护与重建未实现（P5、P6） |
+| 实现状态 | 部分实现：开发编排、使用说明、检查脚本（[开发文档](../plans/2026-11-15-数据库与向量库接入开发文档.md) P1）；后端连接 PostgreSQL、Alembic 迁移、存储就绪接口（P2）；五张记忆表、仓储、只读记忆接口、固定父块种子（P3）；Milvus 封装与假实现、集合初始化、启动检查、`/health/storage` 真实 Milvus 状态（P4）。已接入嵌入、召回、抽取、管理与向量维护；P5.5 真实模型质量和 P6 真实存储验收未完成 |
 | 验证程度 | 本轮运行验证：2026-11-17 离线 302 项（10 项集成默认跳过）、真实 Postgres 集成 6 项、真实 Milvus 集成 4 项、`storage-check` 通过（lead 整合后于 2026-11-17 00:31–00:32 在同一份源码上重跑，结果相同：离线 302 项 OK(skipped=10)、Postgres 集成 6 项、Milvus 集成 4 项、storage-check 11 项全部通过；lead 另在 8011 端口实测：Milvus 在时 /health/storage ok，stop milvus 后两次请求 0.009 秒、0.004 秒返回 degraded + milvus=down，/health 200，start 后约 6 秒恢复 ok，日志与响应里检索不到数据库密码）；8010 端口实测为实现方报告；P3、P4 独立复核问题都已修复并复查（见“验证记录”） |
 
 ## 负责什么
 
-在本机用 Docker 起四个容器，给以后的长期记忆和预测记录用：PostgreSQL（关系库）、Milvus standalone（向量库），以及 Milvus 依赖的 etcd 和 MinIO。前后端仍在宿主机运行。P2 起后端连接 PostgreSQL；P3 起有五张记忆表和只读接口 `/api/v1/memory`；P4 起后端连接 Milvus（启动检查、`/api/v1/health/storage`、`make memory-init`）。记忆还没有被聊天使用（P5）。聊天、盘口和日志不依赖这些容器，Postgres 或 Milvus 停了后端照常启动。
+在本机用 Docker 起四个容器，给以后的长期记忆和预测记录用：PostgreSQL（关系库）、Milvus standalone（向量库），以及 Milvus 依赖的 etcd 和 MinIO。前后端仍在宿主机运行。P2 起后端连接 PostgreSQL；P3 起有五张记忆表和只读接口 `/api/v1/memory`；P4 起后端连接 Milvus（启动检查、`/api/v1/health/storage`、`make memory-init`）。聊天可选使用记忆读路径（P5），默认关闭。聊天、盘口和日志不依赖这些容器，Postgres 或 Milvus 停了后端照常启动。
 
 ## 到哪里找实现
 
@@ -27,7 +27,7 @@
 | [db/session.py](../../backend/app/db/session.py) | `get_engine`、`get_sessionmaker`（都 `lru_cache`，第一次用才建）、`session_scope`、`dispose_engine`、`safe_url`、`register_database_secrets`、`check_database`、`DatabaseStatus` | Postgres 连接池 `pool_size`（默认 5）+ `max_overflow=5`、`pool_timeout`、`pool_pre_ping`，`connect_timeout=2`，`statement_timeout` 按配置（默认 2 秒）；SQLite（仅测试）每个连接 `PRAGMA foreign_keys=ON`。`check_database` 执行 `SELECT 1` 并读 `alembic_version`，失败返回脱敏后的类名加首行，不抛异常 |
 | [db/base.py](../../backend/app/db/base.py) / [db/types.py](../../backend/app/db/types.py) | `Base`、`NAMING_CONVENTION`；`UTCDateTime` | 约束命名固定；时间列写入必须带时区并转 UTC，读出补 UTC（SQLite 存不带时区的 UTC） |
 | [main.py](../../backend/app/main.py) | `_startup_database_check`、`lifespan` | 登记数据库密码；`db_startup_check` 为真时在线程里 `check_database`，最多等 1 秒，成功记 info、失败或超时记 warning（事件 `db.startup`），不阻止启动；退出时 `dispose_engine` |
-| [routes/health.py](../../backend/app/api/routes/health.py) / [schemas/health.py](../../backend/app/schemas/health.py) | `GET /api/v1/health/storage`、`StorageHealthResponse` | 同步路由；断开时仍 HTTP 200。`database`：`status`、去密码 `url`、`latency_ms`、`revision`、`error`。`milvus`（P4，`MilvusHealth`）：`status` 为 `ok` / `down` / `not_initialized` / `fake`，`provider`、去账号密码的 `uri`、`latency_ms`、`collections`（别名 → 集合名）、`dim`、`error`、`detail`。整体 `degraded` 当且仅当 `database=down` 或 `milvus` 为 `down` / `not_initialized`；`fake` 和 `embedding=not_implemented` 不计入 |
+| [routes/health.py](../../backend/app/api/routes/health.py) / [schemas/health.py](../../backend/app/schemas/health.py) | `GET /api/v1/health/storage`、`StorageHealthResponse` | 同步路由；断开时仍 HTTP 200。`database`：`status`、去密码 `url`、`latency_ms`、`revision`、`error`。`milvus`（P4，`MilvusHealth`）：`status` 为 `ok` / `down` / `not_initialized` / `fake`，`provider`、去账号密码的 `uri`、`latency_ms`、`collections`（别名 → 集合名）、`dim`、`error`、`detail`。整体 `degraded` 当且仅当 `database=down` 或 `milvus` 为 `down` / `not_initialized`；`fake` 不计入；本机嵌入加载失败（`embedding=down`）也标记整体降级 |
 | [alembic.ini](../../backend/alembic.ini)、[migrations/env.py](../../backend/migrations/env.py)、[0001_baseline.py](../../backend/migrations/versions/0001_baseline.py) | `run_migrations_online/offline`；版本 `0001` | 连接串从 `get_settings()` 读，不写在 ini；导入 `app.models` 和 `Base.metadata` 供 autogenerate；SQLite 时 `render_as_batch`。`0001` 是空基线 |
 | [0002_memory_tables.py](../../backend/migrations/versions/0002_memory_tables.py) | 版本 `0002`（`down_revision=0001`） | 手写，建五张记忆表；取值写死在迁移里不从模型导入；约束名用 `op.f()` 写成最终名；`downgrade` 按外键倒序删表 |
 | [models/memory.py](../../backend/app/models/memory.py) | `MemoryParent`、`MemoryChild`、`MemoryUsage`、`MemoryEvent`、`MemoryExtraction`；取值元组 `BLOCK_KINDS`、`BLOCK_STATUSES`、`EVENT_ACTIONS` 等 | 开发文档第 7.3 节五张表。CHECK：子块 `kind`、`status`、`embed_state`、`scope_kind`、`source_kind`、标题 ≤100、正文 ≤300、`forgotten_at IS NULL OR status='disabled'`；父块 `embed_state`；事件 `action`；抽取 `outcome`。部分唯一索引 `uq_memory_children_live_content`（只覆盖 active/candidate）加 5 个普通索引，`ix_memory_usage_trace_id`、`ix_memory_events_created_at`。外键 CASCADE / 自引用 SET NULL，不建 ORM relationship。`block_ids` 在 Postgres 是 JSONB |
@@ -44,6 +44,12 @@
 | [test_db.py](../../backend/tests/test_db.py)、[test_memory_store.py](../../backend/tests/test_memory_store.py)、[test_memory_api.py](../../backend/tests/test_memory_api.py)、[test_vectorstore.py](../../backend/tests/test_vectorstore.py) | 离线 27、29、9、50 项 | 数据库连接；记忆表约束、仓储、种子、迁移往返与结构比对；只读接口；假向量库、过滤表达式、模拟客户端下的 Milvus 封装与 `run_init`、健康与启动检查、pymilvus 导入边界 |
 | [test_memory_integration.py](../../backend/tests/test_memory_integration.py)、[test_vector_integration.py](../../backend/tests/test_vector_integration.py) | 集成 6 项、4 项（`DOGHUNT_TEST_INTEGRATION=1`） | Postgres：新建再删除 `doghunt_test` 库，不动日常库。Milvus：用别名 `doghunt_test_memory_*`、版本 `itest`/`itest2`，不碰正式别名，跑完删除并检查无残留；连不上时整类跳过 |
 
+## P5 记忆读路径
+
+- [embeddings.py](../../backend/app/integrations/embeddings.py)：本机 BGE-M3（可选依赖、后台预热仅查本机缓存）、显式配置的 HTTP 和测试假实现；依赖锁已生成，真实权重没有安装或加载。
+- [recall.py](../../backend/app/services/memory/recall.py)：先读固定偏好，再拿 Milvus 候选 ID，回 SQL 核实状态/向量模型/范围和有效期。父块默认 `off`，另有 `boost` 和 `filter`；不合格父块不限制搜索。默认 800ms、两个工作线程、不排队。
+- [召回测试](../../backend/tests/test_memory_recall.py)、[嵌入测试](../../backend/tests/test_embeddings.py)、[聊天记忆测试](../../backend/tests/test_chat_memory.py)：SQLite、假向量和模拟模型验证读路径；真实存储与模型评测本轮未运行。
+
 ## 输入、输出和依赖
 
 - 配置：Compose 用 `--env-file backend/.env` 读密码和端口变量；没填密码时 `up` 直接报错。后端 `Settings` 从同一个文件读 `DOGHUNT_DB_*`（P2）和 `DOGHUNT_MILVUS_*`、`DOGHUNT_VECTORSTORE_PROVIDER`、`DOGHUNT_EMBEDDING_DIM`（P4）；两个 Milvus 端口变量后端不用，改了 `DOGHUNT_MILVUS_PORT` 要同步改 `DOGHUNT_MILVUS_URI`。检查脚本和后端都是环境变量优先于 `backend/.env`；改了要重启后端。
@@ -57,10 +63,10 @@
 | 开发编排、起停、检查 | 已实现，本机运行验证 | 上表 |
 | 备份与恢复 Postgres | 已写命令并实测一次 | [deploy/README.md](../../deploy/README.md) |
 | 后端连接 Postgres、迁移、存储健康接口 | 已实现（P2） | `db/session.py`、`migrations/`、`/health/storage` |
-| 记忆表、仓储、只读接口、固定父块种子 | 已实现（P3）；编辑、停用、忘记、恢复只有仓储函数，没有接口和命令（P6.4） | `models/memory.py`、`0002`、`repositories/memory.py`、`routes/memory.py`、`__main__.py` |
-| Milvus 封装、集合与别名初始化、启动与健康检查 | 已实现（P4）；集合是空的，还没有写向量的流程 | `vectorstore.py`、`vector_init.py`、`main.py`、`/health/storage` |
-| 嵌入、召回、聊天注入 | 未实现（P5） | 聊天不调用记忆或向量库 |
-| 从 Postgres 重建向量、对账、过期维护 | 未实现（P6） | 没有 `rebuild` 命令 |
+| 记忆表、查询、固定父块种子与管理 | 表和种子已实现（P3）；编辑、确认、停用、忘记、恢复已有 API（P6），停用、忘记、恢复也有 CLI | [管理路由](../../backend/app/api/routes/memory.py)、[CLI](../../backend/app/services/memory/__main__.py) |
+| Milvus 封装、集合与别名初始化、启动与健康检查 | 已实现（P4）；维护任务按关系库状态写入、补齐或移除派生向量（P6） | [适配器](../../backend/app/integrations/vectorstore.py)、[初始化](../../backend/app/services/memory/vector_init.py)、[维护](../../backend/app/services/memory/maintenance.py) |
+| 嵌入、召回、聊天注入 | P5.1–P5.3 读路径：本机、HTTP 和测试假实现；固定偏好与语义检索；聊天按 `off`/`shadow`/`on` 使用，默认关闭。P5.5 固定样例已用真实 BGE-M3 跑通 | [嵌入适配](../../backend/app/integrations/embeddings.py)、[召回服务](../../backend/app/services/memory/recall.py)、[聊天](chat.md) |
+| 从 Postgres 重建向量、对账、过期维护 | `expire` 与 `rebuild` 已实现（P6）；在当前别名下重建，不切换集合；备份恢复后重建已用独立 PostgreSQL 和 Milvus 验证 | [维护](../../backend/app/services/memory/maintenance.py)、[联合演练](../../deploy/README.md#严格-milvus-验收) |
 | 交付编排 `compose.package.yml` | 未实现（P10） | — |
 
 ## 验证记录
@@ -93,11 +99,10 @@
 - Milvus 重启后约 1 分钟内，建表、删集合可能报 `node not match`（etcd 里旧节点登记未过期）；`vector_init` 对它重试 6 次、间隔 10 秒，其他错误不重试。
 - MinIO 镜像不是 Milvus 2.5 官方编排原配（原配的 `minio/minio` 拉不到），而是同一官方仓库较新编排里的镜像；P4 的 Milvus 集成测试 4 项在这套编排上通过（2026-11-17）。
 - Milvus 已定为 v2.5.27（含 CVE-2026-26190 修复），后端 `pymilvus` 锁定 2.5.18（`>=2.5.18,<2.6`）；两者要一起升级。
-- `/health/storage` 的 `milvus` 已是真实状态（P4）；`embedding` 仍固定 `not_implemented`，P5 再改。Milvus 被停止（连接被拒）时这个接口立即返回，实测约 0.005 秒；Milvus 不响应时受 `DOGHUNT_MILVUS_TIMEOUT_SECONDS`（默认 2 秒）限制；连不上后 5 秒内直接报 `down`。
+- `/health/storage` 检查真实 Milvus（P4），嵌入只报告配置及进程状态（P5，不为检查加载模型或联网）。Milvus 被停止（连接被拒）时这个接口立即返回，实测约 0.005 秒；Milvus 不响应时受 `DOGHUNT_MILVUS_TIMEOUT_SECONDS`（默认 2 秒）限制；连不上后 5 秒内直接报 `down`。
 - pymilvus 有自己的日志 handler（`propagate=False`），不经过 `applog` 脱敏：连接失败时打印连接名 `doghunt-<uuid>`，RPC 失败时往 stderr 打含 `127.0.0.1:19530` 的 ERROR。目前没有 token；启用 `DOGHUNT_MILVUS_TOKEN` 后要再核对。
-- 停用目前不写维护事件：`memory_events.action` 的 CHECK 没有 `disable` 值，留给 P6.4 决定；停用、忘记后的父块摘要重算在 P6。
-- 本机日常 Milvus 已有两个空的正式 v1 集合和别名；日常库迁移 `0002` 后重建过一次，父块 UUID 和最初 seed 时不同（还没有子块引用它们，P5 写向量前不影响）。
-- 阶段门禁“Milvus 能从 Postgres 重建”还没做，要等 P6 的 `rebuild`。
+- 停用不单独写维护事件：`memory_events.action` 的 CHECK 没有 `disable` 值。停用、忘记都会在下一次对账时影响父块摘要与索引。
+- 日常 Milvus 在 2026-11-17 核对时已有两个空的正式 v1 集合和别名；当前状态未复查。本轮真实演练只用了临时卷和随机别名。
 - P4 独立复核（reviewer-p4）首轮 1 个高（float 超时让 pymilvus 重试 75 次，断开后一次调用卡约 210 秒）、2 个中等（删除表达式可注入；建连全程持锁使 timeout 失效）、2 个低（导入时还原环境变量抹掉其他线程改动；非法 URI 使启动失败）问题，都已修复，复查全部 resolved，没有新的高、中问题。
 - P4 复核遗留 4 个低问题（未修，P5 要注意）：`get_load_state` 遇 `Loading` 时 pymilvus 内部的 `get_loading_progress` 不带 `retry_times`；Milvus 恢复后 gRPC 默认重连退避可能让状态一段时间仍是 `down`（推断，未实测）；大集合在超时内 load 不完会先报 load 失败、Milvus 后台继续加载；pymilvus 自带日志器在 RPC 失败时往 stderr 打含 `127.0.0.1:19530` 的 ERROR，不经 `applog` 脱敏（目前没有 token）。
 - 启动检查超过 1 秒时 `lifespan` 不再等，但那次查询还在线程里跑完；建连由 `connect_timeout=2` 限制（推算，没有单独实测数据库卡住的情况）。
@@ -105,7 +110,10 @@
 - 日志脱敏只登记 8 位及以上的值（`applog.register_secret`），数据库密码短于 8 位时不会被打码；本机密码 32 位。
 - 独立复核找出的 4 条问题（非数字端口导致启动失败、并发建多个连接池、进程内迁移改日志配置、读版本吞错）已修并补用例。
 - P3 独立复核（reviewer-p3）首轮 2 个中等、3 个低问题已修，复查全部 resolved（见开发文档第 18 节 v0.7）。
-- 下一步是 P5：嵌入与召回。
+- 2026-11-19（基准 `f2417ef` 加工作区改动）：[抽取](../../backend/app/services/memory/extract.py)校验固定目录、比赛上下文及敏感内容；[写入](../../backend/app/services/memory/write.py)按聊天编号认领，处理内容哈希、状态、容量与不可覆盖的自动版本链。[管理动作](../../backend/app/services/memory/actions.py)共享于 API 和 CLI；忘记立即改变关系库状态，默认列表与后续召回排除，维护异步清除向量并重算父块摘要。 [维护](../../backend/app/services/memory/maintenance.py)支持 `expire` 对账与 `rebuild` 原集合补写，不删除 SQL 数据或 Milvus 集合。
+- [P5.5 评测](../../backend/app/services/memory/evaluate.py)：固定 10 条正例、3 个无关查询，用同一预热嵌入实例比较 `off` / `boost` / `filter`；报告未过滤的分数、各模式命中及 p95、加载时长与进程峰值内存。2026-11-20 本机 CPU 用固定公开权重实测 `off` 10/10、`boost` 10/10、`filter` 9/10；保留 `off`。不测 Milvus 性能；完整参数和分数见[计划 P5](../plans/2026-11-15-数据库与向量库接入开发文档.md#p5-嵌入与召回真实固定样例评测通过)。
+- Milvus 写入按锁定客户端的 `upsert_count` 确认真实条数；短写不标已索引，下次维护可重试。`backend-vector-integration` 严格模式要求 `DOGHUNT_TEST_MILVUS_URI` 指向隔离实例，连接失败不算通过；2026-11-20 隔离 standalone Milvus v2.5.27 的严格集成实际通过 5 项，包括从空集合重建、忘记后立即不召回、对账后删除实际向量。该用例的关系库为临时 SQLite、嵌入为确定性替身；未碰日常卷。
+- [隔离 PostgreSQL 验收](../../scripts/test_memory_postgres.py)在 PostgreSQL 16.15 上通过 7 项。默认使用假向量；设置 `DOGHUNT_TEST_RESTORE_MILVUS_URI` 指向独立实例时，同一个恢复用例改用真实 standalone Milvus。2026-11-20 联合演练 7 项通过：档案恢复到新库、实际清空测试向量后，重建恢复原召回，三版历史和忘记状态保留。嵌入是确定性替身，BGE-M3 另测；未使用日常库。
 
 ## 历史
 

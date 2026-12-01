@@ -127,7 +127,9 @@ def save_snapshot(events, rows, quota, requested_at, fetched_at):
         'provider': 'The Odds API', 'sport': 'basketball_nba',
         'region': 'us', 'markets': ['spreads', 'totals'],
         'odds_format': 'decimal', 'requested_at': iso(requested_at),
-        'fetched_at': iso(fetched_at), 'quota': quota,
+        'fetched_at': iso(fetched_at),
+        'capture_completed_at': fetched_at.astimezone(timezone.utc).isoformat(timespec='microseconds'),
+        'quota': quota,
         'raw_events': events, 'rows': rows,
     }
     with (folder / 'snapshot.json').open('x', encoding='utf-8') as output:

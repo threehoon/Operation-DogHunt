@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -13,7 +14,9 @@ from app.core import applog
 from app.core.config import get_settings
 from app.core.trace_middleware import TraceMiddleware
 from app.db.session import check_database, dispose_engine, register_database_secrets
+from app.integrations.embeddings import EmbeddingUnavailable, get_embedder
 from app.integrations.vectorstore import close_vector_store, get_vector_store, register_vectorstore_secrets
+from app.tasks.memory_jobs import MemoryJobs
 
 logger = logging.getLogger(__name__)
 STARTUP_DB_CHECK_SECONDS = 1
@@ -32,6 +35,7 @@ def _register_known_secrets() -> None:
         pass
     register_database_secrets(settings)
     register_vectorstore_secrets(settings)
+    applog.register_secret(settings.embedding_http_api_key.get_secret_value())
     from app.integrations import balldontlie, dunkapi, local_keys
     for name in (balldontlie.KEY_NAME, dunkapi.KEY_NAME, "THE_ODDS_API_KEY"):
         try:
@@ -83,17 +87,41 @@ async def _startup_milvus_check() -> None:
                      level=logging.WARNING, ok=False, uri=status.uri, status=status.status, reason=reason)
 
 
+def _background_embedding_warmup() -> None:
+    settings = get_settings()
+    if settings.memory_mode == "off" or settings.embedding_provider != "local":
+        return
+    embedder = get_embedder(settings)
+
+    def run() -> None:
+        try:
+            embedder.warmup()
+            applog.event(logger, "embedding.warmup", "本机嵌入模型已从缓存加载", ok=True)
+        except EmbeddingUnavailable as exc:
+            applog.event(logger, "embedding.warmup", str(exc), level=logging.WARNING, ok=False)
+
+    threading.Thread(target=run, name="doghunt-embed-warmup", daemon=True).start()
+
+
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(application: FastAPI):
     # 只有后端真正启动时才写日志文件和聊天存档；离线测试用 ASGITransport 不触发这里。
     _register_known_secrets()
     applog.configure_files()
-    await _startup_database_check()
-    await _startup_milvus_check()
-    yield
-    dispose_engine()
-    close_vector_store()
-    applog.shutdown_files()
+    jobs = MemoryJobs(get_settings())
+    application.state.memory_jobs = jobs
+    try:
+        await _startup_database_check()
+        await _startup_milvus_check()
+        _background_embedding_warmup()
+        jobs.start()
+        yield
+    finally:
+        await jobs.close()
+        application.state.memory_jobs = None
+        dispose_engine()
+        close_vector_store()
+        applog.shutdown_files()
 
 
 def create_app() -> FastAPI:

@@ -19,7 +19,7 @@ class DatabaseHealth(BaseModel):
 
 
 class ComponentHealth(BaseModel):
-    status: Literal["ok", "down", "not_implemented"]
+    status: Literal["ok", "down", "fake", "configured", "not_configured", "not_loaded"]
     detail: str | None = None
 
 
@@ -39,7 +39,7 @@ class MilvusHealth(BaseModel):
 
 class StorageHealthResponse(BaseModel):
     status: Literal["ok", "degraded"] = Field(
-        description="database 为 down，或 milvus 为 down / not_initialized 时为 degraded；milvus=fake 与 embedding 不计入")
+        description="database 为 down、milvus 为 down / not_initialized 或 embedding 为 down 时为 degraded")
     database: DatabaseHealth
     milvus: MilvusHealth
     embedding: ComponentHealth

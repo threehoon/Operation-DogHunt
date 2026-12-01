@@ -1,4 +1,4 @@
-.PHONY: help setup frontend backend build storage-up storage-down storage-ps storage-logs storage-check db-migrate db-current memory-init memory-seed
+.PHONY: help setup setup-memory frontend backend build storage-up storage-down storage-ps storage-logs storage-check db-migrate db-current memory-init memory-seed
 
 # 本机开发存储：密码从 backend/.env 读，项目名 doghunt-dev；用法见 deploy/README.md
 STORAGE_COMPOSE = docker compose --env-file backend/.env -f deploy/compose.dev.yml
@@ -17,10 +17,14 @@ help:
 	@echo "make db-current     查看数据库当前迁移版本"
 	@echo "make memory-init    初始化 Milvus 集合、索引与别名（幂等；切换别名用 python -m app.services.memory init --force）"
 	@echo "make memory-seed    写入固定父块目录（幂等）"
+	@echo "make setup-memory   安装本机 BGE-M3 可选 Python 依赖；模型权重需另行准备"
 
 setup:
 	npm --prefix frontend ci
 	cd backend && uv sync --locked
+
+setup-memory:
+	cd backend && uv sync --locked --extra embed
 
 frontend:
 	npm --prefix frontend run dev

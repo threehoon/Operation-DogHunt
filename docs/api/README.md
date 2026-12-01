@@ -2,7 +2,7 @@
 
 API 可以理解成程序之间的“服务窗口”：地址决定去哪里，请求方法和参数决定办什么事。本目录集中记录 Operation DogHunt 实际使用的接口，避免改了代码却漏改说明。
 
-核对日期：2026-11-17（Asia/Shanghai），本轮新增 `/api/v1/memory` 两条只读接口（P3），`/health/storage` 的 Milvus 改为真实状态、Milvus 19530 改为后端已连接（P4）；2026-11-16 新增 `/api/v1/health/storage` 和“本机开发存储”一节；其余各节为 2026-11-15 在 Git HEAD `ed9c1cf` 上的核对结果。本清单只核对实现和配置位置，未调用供应商，不代表接口当前联网可用。
+核对日期：2026-12-01（模型管理和三种协议；验证使用模拟上游）；2026-11-18（P5：新增可选 HTTP 嵌入说明及健康状态；未联网调用）。历史核对：2026-11-17（Asia/Shanghai），本轮新增 `/api/v1/memory` 两条只读接口（P3），`/health/storage` 的 Milvus 改为真实状态、Milvus 19530 改为后端已连接（P4）；2026-11-16 新增 `/api/v1/health/storage` 和“本机开发存储”一节；其余各节为 2026-11-15 在 Git HEAD `ed9c1cf` 上的核对结果。本清单只核对实现和配置位置，未调用供应商，不代表接口当前联网可用。
 
 ## 外部服务
 
@@ -10,12 +10,15 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 
 | 服务 / 用途 | 方法与地址 | 地址由哪里决定 | 使用状态 |
 | --- | --- | --- | --- |
-| 模型中转：聊天与功能块模型适配层 | `POST {DOGHUNT_MODEL_BASE_URL 去除末尾 /}/responses` | [Settings.model_base_url](../../backend/app/core/config.py)，由环境变量或 `backend/.env` 的 `DOGHUNT_MODEL_BASE_URL` 配置；[llm.stream_model](../../backend/app/integrations/llm.py) 拼接 | 聊天在用；功能块框架可调用，但尚无业务入口 |
+| 聊天模型与后台默认模型 | `POST {API 根地址}/responses`、`POST {API 根地址}/chat/completions` 或 `POST {API 根地址}/messages` | [llm.py](../../backend/app/integrations/llm.py) 按协议拼接。聊天优先读取本机开发设置页启用的配置，否则使用环境变量或 `backend/.env` 的 `DOGHUNT_MODEL_BASE_URL` 与 `DOGHUNT_MODEL_PROTOCOL`，默认 `responses` | 聊天在用，功能块与后台记忆抽取继续使用各自接入的后台配置 |
+| 记忆嵌入（HTTP 备选） | `POST {DOGHUNT_EMBEDDING_HTTP_URL}/embeddings`（去除末尾 `/`；已有 `/embeddings` 不重复追加） | [embeddings.py](../../backend/app/integrations/embeddings.py)；默认无地址、不复用聊天凭证；单独的 `DOGHUNT_EMBEDDING_HTTP_API_KEY` 为可选 Bearer Key | 仅显式选择 `DOGHUNT_EMBEDDING_PROVIDER=http` 且启用召回才请求；会发送查询文字及配置允许的前文；本轮只做模拟验证 |
 | The Odds API：NBA 赛前让分、大小分 | `GET https://api.the-odds-api.com/v4/sports/basketball_nba/odds/` | [fetch_nba_odds.py](../../scripts/fetch_nba_odds.py) 的 `ENDPOINT`；后端通过 [integrations/odds.py](../../backend/app/integrations/odds.py) 复用 | 网页手动刷新和独立脚本在用 |
 | BALLDONTLIE：近期赛程、比分与整季比分 | `GET https://api.balldontlie.io/v1/games` | [balldontlie.py](../../backend/app/integrations/balldontlie.py) 的 `ENDPOINT` | 更新盘口后的后台补充数据；未配置 Key 则跳过 |
 | DunkAPI：伤病 | `POST https://mcp.dunkapi.com/v1/get_injuries` | [dunkapi.py](../../backend/app/integrations/dunkapi.py) 的 `BASE_URL` + 工具名；[injuries.py](../../backend/app/services/odds/injuries.py) 调用 | 更新盘口后的后台补充数据；未配置 Key 则跳过 |
 | DunkAPI：球队节奏、攻防效率等 | `POST https://mcp.dunkapi.com/v1/get_team_stats` | 同一 `BASE_URL`；[team_stats.py](../../backend/app/services/odds/team_stats.py) 调用 | 更新盘口后的后台补充数据；未配置 Key 则跳过 |
 | DunkAPI：排名 | `POST https://mcp.dunkapi.com/v1/get_standings` | 同一 `BASE_URL`；`CREDITS` 允许名单 | 仅适配层允许调用，当前没有业务调用入口 |
+
+网页的公开供应商预设及协议见 [ModelSettings.vue](../../frontend/src/components/settings/ModelSettings.vue)。预设只填表单，不访问供应商；实际使用的根地址可以在保存前调整。阿里云百炼、LINK42 和自定义项需要填写供应商给出的地址。
 
 想在一份文档里查看模型真实地址和其他 API 的完整地址，请打开本机完整清单 [local-addresses.local.md](local-addresses.local.md)；该文件同时收录中转、The Odds API、BALLDONTLIE、DunkAPI 与内部接口，被 Git 忽略，其他人克隆仓库后不会自带。共享文档里的 `https://relay.example` 是脱敏占位符，不能用于连接。项目不读取 Codex 或其他应用的模型配置。
 
@@ -25,7 +28,7 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 
 | 服务 | 关键参数 | 认证与配置位置 | 何时请求 |
 | --- | --- | --- | --- |
-| 模型中转 | JSON：`model`、`reasoning`、`instructions`、`input`、`stream=true`、`store=false`、`max_output_tokens` | `Authorization: Bearer …`；`DOGHUNT_MODEL_API_KEY`、可选 `DOGHUNT_MODEL_EXTRA_HEADERS`，环境变量优先，其次 `backend/.env`；[示例](../../backend/.env.example) | 发起聊天时；同一个 `/responses` 提供流式和收齐后返回两种调用方式 |
+| 聊天模型 | Responses 使用 `instructions`、`input`；Chat Completions 使用 `messages`；Anthropic Messages 使用 `system`、`messages`。三种协议均发送 `model`、`stream=true` 和生成上限 | Responses 与 Chat Completions 使用 Bearer；Anthropic Messages 使用 `x-api-key` 与 `anthropic-version`。后台默认模型可配置额外请求头；网页配置使用自己的密钥 | 发起聊天时，可能计费；模型管理只访问本机 |
 | The Odds API | Query：`regions=us`、`markets=spreads,totals`、`oddsFormat=decimal`、`dateFormat=iso`、`commenceTimeFrom` | Query 中的 `apiKey`；`THE_ODDS_API_KEY`，环境变量优先，其次根目录 `.env.local`；[示例](../../.env.example) | 点击“更新盘口”或手动执行脚本；不要复制带 Key 的完整 URL |
 | BALLDONTLIE | 近期：`dates[]`；整季：`seasons[]`、可选 `start_date` / `end_date`；分页：`per_page=100`、`cursor` | `Authorization: …`，没有 `Bearer` 前缀；`BALLDONTLIE_API_KEY`，环境变量优先，其次根目录 `.env.local` | 盘口成功保存后后台更新；整季比分约 6 小时内不重复；两类取数共用限速器 |
 | DunkAPI | 伤病 JSON：`{"league":"nba"}`；效率 JSON：`{"season":赛季年份,"season_type":"regular"}` | `x-api-key: …`；`DUNKAPI_API_KEY`，环境变量优先，其次根目录 `.env.local` | 盘口成功保存后后台更新；伤病约 4 小时、效率约 20 小时内不重复 |
@@ -43,10 +46,12 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 | 方法 | 默认完整地址 | 用途 / 是否请求外部服务 | 源码 |
 | --- | --- | --- | --- |
 | `GET` | `http://127.0.0.1:8000/api/v1/health` | 检查后端能否响应；不检查供应商连通 | [health.py](../../backend/app/api/routes/health.py) |
-| `GET` | `http://127.0.0.1:8000/api/v1/health/storage` | 存储就绪检查：PostgreSQL 执行 `SELECT 1` 并读迁移版本；Milvus 查别名、维度和加载状态（P4，`milvus` 字段为 `MilvusHealth`：`status` 为 `ok` / `down` / `not_initialized` / `fake`，另有 `provider`、去账号密码的 `uri`、`latency_ms`、`collections`、`dim`、`error`、`detail`）；嵌入暂标 `not_implemented`（P5）。存储断开时仍 200，`database=down` 或 `milvus` 为 `down`/`not_initialized` 时整体 `degraded`；Milvus 被停止（连接被拒）时立即返回（实测约 0.005 秒），不响应时最多等 `DOGHUNT_MILVUS_TIMEOUT_SECONDS`（默认 2 秒），连不上后 5 秒内直接报 `down`；连接串和地址不带密码；前端暂未调用 | 同上、[session.py](../../backend/app/db/session.py) 的 `check_database`、[vectorstore.py](../../backend/app/integrations/vectorstore.py) 的 `check` |
-| `GET` | `http://127.0.0.1:8000/api/v1/memory` | 长期记忆只读列表（P3），返回 `{parents, children, log}`，字段对齐前端 `types/memory.ts`。Query：`include_forgotten`（默认 false）、`status`（可重复，六个状态值）、`parent_id`、`limit`（默认 200，1–500）、`offset`（≥0）、`log_limit`（默认 50，1–200）；参数非法 422，数据库不可用或未迁移 503；只读本机 PostgreSQL，前端暂未调用 | [memory.py](../../backend/app/api/routes/memory.py) |
-| `GET` | `http://127.0.0.1:8000/api/v1/memory/children/{child_id}` | 一条记忆子块，已忘记的也返回（`forgottenAt` 非空）；不存在 404，数据库不可用 503 | 同上 |
-| `GET` | `http://127.0.0.1:8000/api/v1/model` | 检查模型配置是否齐全；不调用模型 | [chat.py](../../backend/app/api/routes/chat.py) |
+| `GET` | `http://127.0.0.1:8000/api/v1/health/storage` | 存储就绪检查：PostgreSQL 执行 `SELECT 1` 并读迁移版本；Milvus 查别名、维度和加载状态（P4，`milvus` 字段为 `MilvusHealth`：`status` 为 `ok` / `down` / `not_initialized` / `fake`，另有 `provider`、去账号密码的 `uri`、`latency_ms`、`collections`、`dim`、`error`、`detail`）；嵌入状态不触发联网或模型加载：`ok` 已加载、`not_loaded` 尚未加载、`down` 本机加载失败、`configured` HTTP 已配置但未探测、`not_configured` HTTP 地址无效或未配置、`fake` 离线测试。存储断开时仍 200，`database=down` 或 `milvus` 为 `down`/`not_initialized`，或嵌入为 `down` 时整体 `degraded`；Milvus 被停止（连接被拒）时立即返回（实测约 0.005 秒），不响应时最多等 `DOGHUNT_MILVUS_TIMEOUT_SECONDS`（默认 2 秒），连不上后 5 秒内直接报 `down`；连接串和地址不带密码；前端暂未调用 | 同上、[session.py](../../backend/app/db/session.py) 的 `check_database`、[vectorstore.py](../../backend/app/integrations/vectorstore.py) 的 `check` |
+| `GET` | `http://127.0.0.1:8000/api/v1/memory` | 长期记忆只读列表（P3），返回 `{parents, children, log}`，字段对齐前端 `types/memory.ts`。Query：`include_forgotten`（默认 false）、`status`（可重复，六个状态值）、`parent_id`、`limit`（默认 200，1–500）、`offset`（≥0）、`log_limit`（默认 50，1–200）；参数非法 422，数据库不可用或未迁移 503；读取本机 PostgreSQL，由记忆页调用 | [memory.py](../../backend/app/api/routes/memory.py) |
+| `GET` | `http://127.0.0.1:8000/api/v1/memory/children/{child_id}` | 一条记忆子块，已忘记的也返回（`forgottenAt` 非空）；`sourceTraceId` 是可选聊天编号；不存在 404，数据库不可用 503 | 同上 |
+| `POST` | `http://127.0.0.1:8000/api/v1/memory/children/{child_id}/actions` | 本机记忆操作。仅接收 JSON：`action=edit/disable/forget/restore/confirm`；编辑还需 `title`、`body`、`version`。返回更新后的条目；状态或版本冲突 409、非 JSON 415、输入错误 422、数据库不可用 503。 | [memory.py](../../backend/app/api/routes/memory.py) · [前端调用](../../frontend/src/api/memory.ts) |
+| `GET` | `http://127.0.0.1:8000/api/v1/model` | 返回实际生效的聊天模型配置状态；不调用模型 | [chat.py](../../backend/app/api/routes/chat.py) |
+| `GET` / `POST` | `http://127.0.0.1:8000/api/v1/model/settings` | 仅本机开发。GET 列出配置与后台默认状态。POST 校验本机浏览器来源，JSON 支持 `save`、`activate`、`delete`；`activate` 的 `id: null` 恢复后台默认。返回值均无密钥，也不调用供应商 | [model_settings.py](../../backend/app/api/routes/model_settings.py) |
 | `POST` | `http://127.0.0.1:8000/api/v1/chat` | 等完整回答后返回；调用模型，可能计费 | 同上 |
 | `POST` | `http://127.0.0.1:8000/api/v1/chat/stream` | 逐段返回回答；调用模型，可能计费 | 同上 |
 | `GET` | `http://127.0.0.1:8000/api/v1/odds` | 只读本地盘口快照；不刷新供应商 | [odds.py](../../backend/app/api/routes/odds.py) |
@@ -56,7 +61,7 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 | `GET` | `http://127.0.0.1:8000/api/docs` | 自动生成的接口说明页面 | [main.py](../../backend/app/main.py) |
 | `GET` | `http://127.0.0.1:8000/api/openapi.json` | OpenAPI：供程序读取的接口格式说明 | 同上 |
 
-所有经过后端的响应都带 `X-Trace-Id` 响应头（调用编号，由 [trace_middleware.py](../../backend/app/core/trace_middleware.py) 生成，`/api/v1/logs` 除外），前端报错提示据此链接到 `/logs?trace=编号` 页面。接口总前缀由 `main.create_app` 的 `/api/v1` 决定，具体路由由 [api/router.py](../../backend/app/api/router.py) 注册。前端调用位置：[client.ts](../../frontend/src/api/client.ts)、[chat.ts](../../frontend/src/api/chat.ts)、[health.ts](../../frontend/src/api/health.ts)、[odds.ts](../../frontend/src/api/odds.ts)。当前没有单独暴露的伤病、球队效率、正式预测或统计后端 API；长期记忆只有上表两条只读接口，编辑、停用、忘记、恢复接口还没有（P6.4/P7），不要按页面名称猜造地址。
+所有经过后端的响应都带 `X-Trace-Id` 响应头（调用编号，由 [trace_middleware.py](../../backend/app/core/trace_middleware.py) 生成，`/api/v1/logs` 除外），前端报错提示据此链接到 `/logs?trace=编号` 页面。接口总前缀由 `main.create_app` 的 `/api/v1` 决定，具体路由由 [api/router.py](../../backend/app/api/router.py) 注册。前端调用位置：[client.ts](../../frontend/src/api/client.ts)、[chat.ts](../../frontend/src/api/chat.ts)、[health.ts](../../frontend/src/api/health.ts)、[odds.ts](../../frontend/src/api/odds.ts)。当前没有单独暴露的伤病、球队效率、正式预测或统计后端 API；长期记忆从页面调用 [memory.ts](../../frontend/src/api/memory.ts) 读取或管理本机库，不另设外部调用地址。
 
 ## 本机开发存储（Docker）
 
@@ -76,7 +81,7 @@ etcd（2379）和 MinIO（9000、控制台 9001）只在容器网络内，不发
 
 | 变更内容 | 应同步核对的位置 |
 | --- | --- |
-| 模型中转根地址或 `/responses` 拼接方式 | `backend/.env` / 环境变量、`config.py`、`llm.py`、本清单、本机地址文件；按需要核对配置示例与 README |
+| 模型 API 根地址、预设或协议端点拼接 | `backend/.env` / 环境变量、`config.py`、`llm.py`、本清单、本机地址文件；按需要核对配置示例与 README |
 | 体育供应商域名、版本、路径或工具名 | `scripts/fetch_nba_odds.py`、对应 `integrations/` 及 `services/odds/` 调用方、本清单；有行为变化再更新相关代码地图 |
 | 后端路由、总前缀、接口说明地址 | `main.py`、`api/router.py`、`api/routes/`、`frontend/src/api/`、本清单与 README 中的使用示例 |
 | 后端主机、端口或前端代理目标 | 实际启动配置、`frontend/vite.config.ts`、`frontend/.env.local`、示例配置、本清单与 README；区分默认值和本机覆盖值 |

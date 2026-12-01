@@ -291,7 +291,7 @@ class StorageHealthTests(unittest.TestCase):
         # 离线测试强制 provider=fake：如实标注 fake，不计入整体状态（真实 Milvus 的 ok/down 见 test_vectorstore.py）
         self.assertEqual(body["milvus"]["status"], "fake")
         self.assertEqual(body["milvus"]["provider"], "fake")
-        self.assertEqual(body["embedding"]["status"], "not_implemented")
+        self.assertEqual(body["embedding"]["status"], "fake")
 
     def test_database_down_is_200_degraded_without_password(self):
         with use_database(CLOSED_PG_URL):

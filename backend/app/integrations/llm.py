@@ -3,7 +3,8 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from dataclasses import dataclass
 from time import monotonic
 from urllib.parse import urlsplit
@@ -44,6 +45,54 @@ def _parse_response(response: dict, model: str) -> ChatResponse:
     return ChatResponse(reply=reply, model=model, usage=usage)
 
 
+def _text_reply(text: str, model: str, raw_usage: dict, *, chat_completions: bool = False) -> ChatResponse:
+    reply = text.strip()
+    if not reply:
+        raise ModelError("服务商没有返回可显示的回答，请检查模型和协议。")
+    in_key, out_key = ("prompt_tokens", "completion_tokens") if chat_completions else ("input_tokens", "output_tokens")
+    input_tokens, output_tokens = raw_usage.get(in_key), raw_usage.get(out_key)
+    usage = (TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens)
+             if type(input_tokens) is int and input_tokens >= 0 and type(output_tokens) is int and output_tokens >= 0 else None)
+    return ChatResponse(reply=reply, model=model, usage=usage)
+
+
+def _completed_text(protocol: str, raw: dict, model: str) -> ChatResponse:
+    if protocol == "responses":
+        return _parse_response(raw, model)
+    if protocol == "chat_completions":
+        choices = raw.get("choices") or []
+        if not choices or choices[0].get("finish_reason") != "stop":
+            raise ModelError("模型回答未完整完成或被截断。")
+        message = choices[0]["message"]
+        return _text_reply(message.get("content") or message.get("refusal") or "", model, raw.get("usage") or {}, chat_completions=True)
+    if raw.get("stop_reason") not in {"end_turn", "stop_sequence"}:
+        raise ModelError("模型回答未完整完成或被截断。")
+    text = "".join(part["text"] for part in raw.get("content", []) if part.get("type") == "text")
+    return _text_reply(text, model, raw.get("usage") or {})
+
+
+def _request_parts(settings: Settings, messages: list[ChatMessage], instructions: str, host: str | None) -> tuple[str, dict, dict]:
+    history = [message.model_dump() for message in messages]
+    payload = {"model": settings.model_name, "stream": True}
+    key = settings.model_api_key.get_secret_value()
+    if settings.model_protocol == "anthropic_messages":
+        return "/messages", {"x-api-key": key, "anthropic-version": "2023-06-01"}, {
+            **payload, "system": instructions, "messages": history, "max_tokens": settings.model_max_output_tokens,
+        }
+    headers = {"Authorization": f"Bearer {key}"}
+    if settings.model_protocol == "chat_completions":
+        limit = "max_completion_tokens" if host == "api.openai.com" else "max_tokens"
+        return "/chat/completions", headers, {
+            **payload, "messages": [{"role": "system", "content": instructions}, *history],
+            limit: settings.model_max_output_tokens,
+        }
+    return "/responses", headers, {
+        **payload, "instructions": instructions, "input": history, "store": False,
+        "max_output_tokens": settings.model_max_output_tokens,
+        **({"reasoning": {"effort": settings.model_reasoning_effort}} if settings.model_reasoning_effort is not None else {}),
+    }
+
+
 def _upstream_error(status: int) -> ModelError:
     if status in {401, 403}:
         return ModelError("中转站拒绝认证，请检查后端 API Key、额外认证头和账号权限。")
@@ -62,21 +111,94 @@ class TextDelta:
     text: str
 
 
-async def stream_model(settings: Settings, messages: list[ChatMessage], instructions: str) -> AsyncIterator[TextDelta | ChatResponse]:
+async def _sse_data(response: httpx.Response) -> AsyncGenerator[str, None]:
+    lines: list[str] = []
+    received = 0
+    async for line in response.aiter_lines():
+        received += len(line) + 1
+        if received > 2 * 1024 * 1024:
+            raise ModelError("服务商返回内容过大，请缩短问题。")
+        if line.startswith("data:"):
+            lines.append(line[5:].lstrip())
+        elif not line and lines:
+            yield "\n".join(lines)
+            lines.clear()
+
+
+async def _read_stream(response: httpx.Response, settings: Settings) -> AsyncGenerator[TextDelta | tuple[ChatResponse, dict], None]:
+    protocol = settings.model_protocol
+    model = settings.model_name
+    parts: list[str] = []
+    usage: dict = {}
+    stop_reason = None
+    async for data in _sse_data(response):
+        if data == "[DONE]":
+            if protocol == "chat_completions" and stop_reason == "stop":
+                yield _text_reply("".join(parts), model, usage, chat_completions=True), {"usage": usage}
+                return
+            break
+        event = json.loads(data)
+        kind = event.get("type")
+        text = None
+        if event.get("error") or kind in {"error", "response.failed", "response.incomplete"}:
+            raise ModelError("模型回答失败或被截断，本次未交付结果，请缩短问题后手动重试。")
+        if protocol == "responses":
+            if kind == "response.output_text.delta":
+                text = event.get("delta")
+            elif kind == "response.completed":
+                raw = event["response"]
+                yield _parse_response(raw, model), raw
+                return
+        elif protocol == "chat_completions":
+            if event.get("usage"):
+                usage = event["usage"]
+            choices = event.get("choices") or []
+            if choices:
+                choice = choices[0]
+                delta = choice.get("delta") or {}
+                text = delta.get("content") or delta.get("refusal")
+                if choice.get("finish_reason") is not None:
+                    stop_reason = choice["finish_reason"]
+                    if stop_reason != "stop":
+                        raise ModelError("模型回答未完整完成或被截断。")
+        else:
+            if kind == "message_start":
+                usage.update(event["message"].get("usage") or {})
+            elif kind == "content_block_start" and event["content_block"].get("type") == "text":
+                text = event["content_block"].get("text")
+            elif kind == "content_block_delta" and event["delta"].get("type") == "text_delta":
+                text = event["delta"].get("text")
+            elif kind == "message_delta":
+                stop_reason = event["delta"].get("stop_reason") or stop_reason
+                usage.update(event.get("usage") or {})
+            elif kind == "message_stop":
+                if stop_reason not in {"end_turn", "stop_sequence"}:
+                    raise ModelError("模型回答未完整完成或被截断。")
+                yield _text_reply("".join(parts), model, usage), {"usage": usage}
+                return
+        if isinstance(text, str) and text:
+            if protocol != "responses":
+                parts.append(text)
+            yield TextDelta(text)
+    raise ModelError("中转站连接提前结束，没有收到完整回答。")
+
+
+async def stream_model(settings: Settings, messages: list[ChatMessage], instructions: str) -> AsyncGenerator[TextDelta | ChatResponse, None]:
     """边收边产出增量文字，最后产出完整 ChatResponse；失败抛 ModelError，已产出的文字不算交付。"""
     started = monotonic()
     log_event(logger, "llm.start", f"请求模型 {settings.model_name or '（未配置）'}，思考强度 {settings.model_reasoning_effort}",
           model=settings.model_name, effort=settings.model_reasoning_effort, messages=len(messages), instructions_chars=len(instructions))
     try:
-        async for item in _stream_model(settings, messages, instructions, started):
-            yield item
+        async with aclosing(_stream_model(settings, messages, instructions, started)) as items:
+            async for item in items:
+                yield item
     except ModelError as error:
         log_event(logger, "llm.error", f"模型出错：{error}", level=logging.ERROR, error=error,
               status=error.status_code, ms=round((monotonic() - started) * 1000))
         raise
 
 
-async def _stream_model(settings: Settings, messages: list[ChatMessage], instructions: str, started: float) -> AsyncIterator[TextDelta | ChatResponse]:
+async def _stream_model(settings: Settings, messages: list[ChatMessage], instructions: str, started: float) -> AsyncGenerator[TextDelta | ChatResponse, None]:
     if not settings.model_configured:
         raise ModelError("尚未配置模型，请在后端 .env 中填写中转地址、API Key 和模型名。", 503)
     base = settings.model_base_url.strip().rstrip("/")
@@ -102,19 +224,11 @@ async def _stream_model(settings: Settings, messages: list[ChatMessage], instruc
         register_secret(settings.model_api_key.get_secret_value())
         for value in extra.values():
             register_secret(value)
-        headers = {**extra, "Authorization": f"Bearer {settings.model_api_key.get_secret_value()}", "Accept": "text/event-stream"}
-        payload = {
-            "model": settings.model_name,
-            "reasoning": {"effort": settings.model_reasoning_effort},
-            "instructions": instructions,
-            "input": [m.model_dump() for m in messages],
-            "stream": True,
-            "store": False,
-            "max_output_tokens": settings.model_max_output_tokens,
-        }
+        endpoint, auth, payload = _request_parts(settings, messages, instructions, parsed.hostname)
+        headers = {**extra, **auth, "Accept": "text/event-stream"}
         async with asyncio.timeout(settings.model_timeout_seconds):
             async with httpx.AsyncClient(timeout=httpx.Timeout(settings.model_timeout_seconds, connect=10), follow_redirects=False) as client:
-                async with client.stream("POST", f"{base}/responses", headers=headers, json=payload) as response:
+                async with client.stream("POST", base + endpoint, headers=headers, json=payload) as response:
                     if response.status_code != 200:
                         log_event(logger, "llm.http", f"中转站返回 HTTP {response.status_code}", level=logging.WARNING, upstream_status=response.status_code)
                         raise _upstream_error(response.status_code)
@@ -126,37 +240,22 @@ async def _stream_model(settings: Settings, messages: list[ChatMessage], instruc
                             if len(body) > 1024 * 1024:
                                 raise ModelError("中转站返回内容过大，请缩短问题。")
                         raw = json.loads(body)
-                        result = _parse_response(raw, settings.model_name)
+                        result = _completed_text(settings.model_protocol, raw, settings.model_name)
                         first_text = monotonic()
                         yield TextDelta(result.reply)
                         yield finish(result, raw)
                         return
-                    data_lines: list[str] = []
-                    received = 0
-                    async for line in response.aiter_lines():
-                        received += len(line)
-                        if received > 2 * 1024 * 1024:
-                            raise ModelError("中转站返回内容过大，请缩短问题。")
-                        if line.startswith("data:"):
-                            data_lines.append(line[5:].lstrip())
-                        elif not line and data_lines:
-                            data = "\n".join(data_lines)
-                            data_lines.clear()
-                            if data == "[DONE]":
-                                break
-                            event = json.loads(data)
-                            kind = event.get("type")
-                            if kind == "response.output_text.delta" and isinstance(event.get("delta"), str) and event["delta"]:
+                    async with aclosing(_read_stream(response, settings)) as items:
+                        async for item in items:
+                            if isinstance(item, TextDelta):
                                 if first_text is None:
                                     first_text = monotonic()
                                     log_event(logger, "llm.first_token", f"模型首字 {first_text - started:.1f}s", first_token_s=round(first_text - started, 1))
-                                yield TextDelta(event["delta"])
-                            elif kind == "response.completed":
-                                yield finish(_parse_response(event["response"], settings.model_name), event["response"])
+                                yield item
+                            else:
+                                result, raw = item
+                                yield finish(result, raw)
                                 return
-                            elif kind in {"error", "response.failed", "response.incomplete"}:
-                                raise ModelError("模型回答失败或被截断，本次未交付结果，请缩短问题后手动重试。")
-                    raise ModelError("中转站连接提前结束，没有收到完整回答。")
     except ModelError:
         raise
     except (TimeoutError, httpx.TimeoutException):
@@ -174,7 +273,8 @@ async def _stream_model(settings: Settings, messages: list[ChatMessage], instruc
 
 async def request_model(settings: Settings, messages: list[ChatMessage], instructions: str) -> ChatResponse:
     """等完整回答再返回；功能块等不需要逐字显示的调用使用这个入口。"""
-    async for item in stream_model(settings, messages, instructions):
-        if isinstance(item, ChatResponse):
-            return item
+    async with aclosing(stream_model(settings, messages, instructions)) as items:
+        async for item in items:
+            if isinstance(item, ChatResponse):
+                return item
     raise ModelError("中转站连接提前结束，没有收到完整回答。")

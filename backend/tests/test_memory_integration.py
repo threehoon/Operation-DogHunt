@@ -5,18 +5,25 @@ P2：连本机 make storage-up 起的 Postgres，在单独的测试库（默认 
 连接参数取 backend/.env 的 DOGHUNT_DB_*（不使用 _isolation 强制的 SQLite）；不会动日常库 doghunt 的数据。
 P3：迁移到 0002 后五张记忆表存在且能完整删除、部分唯一索引与 SQLite 行为一致、block_ids 是 JSONB、
 外键级联与 SET NULL、CHECK、seed --parents 幂等、GET /api/v1/memory。
-P4 再在这里加 Milvus 的用例。
+P9：真实备份恢复后重建索引；默认用离线索引，指定 DOGHUNT_TEST_RESTORE_MILVUS_URI 可连接独立 standalone Milvus。
 
   cd backend && DOGHUNT_TEST_INTEGRATION=1 uv run --locked python -m unittest discover -s tests -p "test_memory_integration.py" -v
 """
 
 import _isolation  # noqa: F401  先于任何 app 模块
+import asyncio
 import os
+import shutil
 import subprocess
 import sys
+import time
 import unittest
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy import Column, Integer, MetaData, Table, create_engine, insert, select, text
@@ -27,8 +34,15 @@ from app.core.config import BACKEND_ROOT, Settings, get_settings
 from app.db import session as db_session
 from app.db.types import UTCDateTime
 from app.main import create_app
+from app.integrations import vectorstore as vs
 from app.models.memory import MemoryParent, MemoryUsage
 from app.repositories import memory as repo
+from app.services.memory import vector_init
+from app.services.memory.actions import change_child
+from app.services.memory.extract import Candidate, Extraction
+from app.services.memory.maintenance import reconcile
+from app.services.memory.recall import recall_memory
+from app.services.memory.write import begin_attempt, finish_attempt
 from test_memory_store import schema_drift
 
 ENABLED = os.environ.get("DOGHUNT_TEST_INTEGRATION") == "1"
@@ -286,6 +300,131 @@ class PostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(missing.status_code, 404)
         if self.password:
             self.assertNotIn(self.password, response.text)
+
+
+    def recovery_milvus(self, uri: str):
+        parsed = urlsplit(uri)
+        if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or parsed.port in (None, 19530)
+                or parsed.username is not None or parsed.path or parsed.query or parsed.fragment):
+            self.fail("恢复演练仅允许显式指定非默认端口的 127.0.0.1 Milvus 实例。")
+        prefix = "doghunt_restore_" + uuid4().hex[:12]
+        version = "itest"
+        aliases = [prefix + "_child", prefix + "_parent"]
+        self.enterContext(patch.dict(os.environ, {
+            "DOGHUNT_MILVUS_URI": uri, "DOGHUNT_MILVUS_DB_NAME": "default", "DOGHUNT_MILVUS_TOKEN": "",
+            "DOGHUNT_MILVUS_CHILD_ALIAS": aliases[0], "DOGHUNT_MILVUS_PARENT_ALIAS": aliases[1],
+            "DOGHUNT_MILVUS_COLLECTION_VERSION": version, "DOGHUNT_VECTORSTORE_PROVIDER": "milvus",
+        }))
+        get_settings.cache_clear()
+        client = vs.new_client(get_settings())
+        self.addCleanup(client.close)
+
+        def cleanup():
+            for alias in aliases:
+                name = vs.collection_name(alias, version)
+                if alias in client.list_aliases().get("aliases", []):
+                    client.drop_alias(alias)
+                if client.has_collection(name):
+                    client.drop_collection(name)
+
+        self.addCleanup(cleanup)
+        self.assertEqual(vector_init.run_init(False, client=client), 0)
+
+    def test_7_dump_restore_then_rebuild_reproduces_recall(self):
+        if not all(shutil.which(tool) for tool in ("pg_dump", "pg_restore")):
+            self.skipTest("备份恢复验收需要 pg_dump 和 pg_restore")
+        milvus_uri = os.environ.get("DOGHUNT_TEST_RESTORE_MILVUS_URI", "")
+        if milvus_uri:
+            self.recovery_milvus(milvus_uri)
+        self.addCleanup(vs.close_vector_store)
+        self.fresh_memory_tables()
+        with db_session.session_scope() as session:
+            repo.seed_parents(session)
+            pid = repo.get_parent_by_key(session, "review_notes").id
+            semantic = self.add_child(session, pid, kind="observation", title="复盘节奏", body="比对转换得分。")
+            forgotten = self.add_child(session, pid, title="不应召回", body="忘记后要保持隐藏。")
+        change_child(forgotten.id, "forget")
+
+        versions = []
+        for index, body in enumerate(("先给摘要。", "先给明细。", "先给摘要。"), start=1):
+            trace_id = f"{index:012d}"
+            item = Candidate(parent_key="output_pref", title="回答顺序", body=body, kind="explicit",
+                             scope_kind="global", event_id=None, scope_label="所有聊天", days=None)
+            attempt = begin_attempt(trace_id, "fixture-model")
+            self.assertEqual(attempt, 1)
+            outcome = finish_attempt(trace_id, attempt, Extraction((item,)))
+            self.assertEqual(outcome.outcome, "created")
+            self.assertIsNone(begin_attempt(trace_id, "fixture-model"))
+            versions.append(outcome.ids[0])
+        self.assertEqual(len(set(versions)), 3)
+
+        expected = [versions[-1], semantic.id]
+        query = f"{semantic.title}\n{semantic.body}"
+
+        def rebuild_and_recall():
+            settings = get_settings().model_copy(update={"memory_mode": "on", "memory_min_score": 0.99,
+                                                         "memory_timeout_ms": 2000, "memory_parent_recall": "off"})
+            index = reconcile(settings, full=True)
+            self.assertEqual((index.failed, index.indexed), (0, 7))
+            deadline = time.monotonic() + 15
+            while True:
+                recall = asyncio.run(recall_memory(settings, query))
+                self.assertIsNone(recall.reason)
+                ids = [note.id for note in recall.notes]
+                if ids == expected or not milvus_uri or time.monotonic() >= deadline:
+                    self.assertEqual(ids, expected)
+                    break
+                time.sleep(0.25)  # Milvus search uses Bounded consistency.
+            self.assertEqual(vs.get_vector_store().list_child_ids(), set(expected))
+            return recall.notes
+
+        source = make_url(self.test_url)
+        restore_name = "doghunt_restore_" + uuid4().hex[:12]
+        restored = source.set(database=restore_name)
+        connection_args = ["-h", source.host, "-p", str(source.port), "-U", source.username, "-w"]
+        env = {name: value for name, value in os.environ.items() if not name.startswith("PG")}
+        env["PGPASSWORD"] = source.password or ""
+        before = rebuild_and_recall()
+        try:
+            with self.admin.connect() as conn:
+                conn.execute(text(f'CREATE DATABASE "{restore_name}"'))
+            with TemporaryDirectory(prefix="doghunt-dump-") as work:
+                dump = Path(work) / "memory.dump"
+                for tool, args in (
+                    ("pg_dump", ["-Fc", "--no-owner", "-d", source.database, "-f", str(dump)]),
+                    ("pg_restore", ["--single-transaction", "--exit-on-error", "--no-owner", "-d", restore_name, str(dump)]),
+                ):
+                    result = subprocess.run([tool, *connection_args, *args], env=env, text=True,
+                                            capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stderr.replace(self.password, "***")
+                                     if self.password else result.stderr)
+                self.assertGreater(dump.stat().st_size, 0)
+            test_url = restored.render_as_string(hide_password=False)
+            with patch.dict(os.environ, {"DOGHUNT_DATABASE_URL": test_url}):
+                db_session.dispose_engine()
+                get_settings.cache_clear()
+                vs.close_vector_store()
+                try:
+                    # Simulate loss of the derived index without dropping a collection or touching another project.
+                    store = vs.get_vector_store()
+                    store.delete_children(store.list_child_ids())
+                    store.delete_parents(store.list_parent_ids())
+                    self.assertEqual((store.list_child_ids(), store.list_parent_ids()), (set(), set()))
+                    self.assertEqual(self.revision(), HEAD)
+                    with db_session.session_scope() as session:
+                        self.assertIsNotNone(repo.get_child(session, forgotten.id).forgotten_at)
+                        rows = [repo.get_child(session, id_) for id_ in versions]
+                        self.assertEqual([row.version for row in rows], [1, 2, 3])
+                        self.assertEqual([row.superseded_by for row in rows], [*versions[1:], None])
+                        self.assertEqual({row.id for row in repo.list_children(session)}, {*versions, semantic.id})
+                    self.assertEqual(rebuild_and_recall(), before)
+                finally:
+                    db_session.dispose_engine()
+                    vs.close_vector_store()
+                    get_settings.cache_clear()
+        finally:
+            with self.admin.connect() as conn:
+                conn.execute(text(f'DROP DATABASE IF EXISTS "{restore_name}" WITH (FORCE)'))
 
 
 if __name__ == "__main__":

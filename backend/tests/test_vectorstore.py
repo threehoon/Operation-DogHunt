@@ -168,6 +168,7 @@ class MockMilvusClient:
 
     def upsert(self, name, rows, timeout=None, **kwargs):
         self._hit("upsert", name, rows, timeout=timeout, **kwargs)
+        return {"upsert_count": len(rows)}
 
     def delete(self, name, ids=None, timeout=None, filter=None, **kwargs):
         self._hit("delete", name, ids=ids, filter=filter, timeout=timeout, **kwargs)
@@ -370,6 +371,18 @@ class MilvusVectorStoreTests(unittest.TestCase):
         self.assertEqual(store.list_child_ids(), {"a", "b", "c"})
         self.assertTrue(self.client.iterator.closed)
         self.assertEqual(self.client.names("query_iterator")[-1][2]["consistency_level"], "Strong")
+
+    def test_upsert_returns_server_acknowledgement_not_attempted_count(self):
+        store = self.make()
+        rows = [child("a", vec(1)), child("b", vec(2))]
+        for reply, expected in (({"upsert_count": 1}, 1), ({}, 0)):
+            with self.subTest(reply=reply), patch.object(self.client, "upsert", return_value=reply):
+                self.assertEqual(store.upsert_children(rows), expected)
+        for reply in (None, {"upsert_count": "2"}, {"upsert_count": True},
+                      {"upsert_count": 3}, {"upsert_count": -1}):
+            with self.subTest(reply=reply), patch.object(self.client, "upsert", return_value=reply):
+                with self.assertRaisesRegex(VectorStoreError, "确认数量无效"):
+                    store.upsert_children(rows)
 
     def test_errors_become_redacted_vectorstore_error(self):
         applog.register_secret(TOKEN)
@@ -811,7 +824,7 @@ class StorageHealthMilvusTests(unittest.TestCase):
                          ("ok", "milvus", "http://127.0.0.1:19530", DIM))
         self.assertEqual(milvus["collections"]["doghunt_memory_child"], "doghunt_memory_child_v1")
         self.assertIsInstance(milvus["latency_ms"], int)
-        self.assertEqual(body["embedding"]["status"], "not_implemented")
+        self.assertEqual(body["embedding"]["status"], "fake")
 
     def test_down_is_200_degraded_with_redacted_error(self):
         applog.register_secret(TOKEN)

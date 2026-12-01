@@ -34,8 +34,7 @@ const counts = computed(() => ({
       <li v-for="child in children" :key="child.id">
         <button type="button" class="slot" :class="[child.status, { on: child.id === selected, dim: dimmed.has(child.id) }]" :aria-pressed="child.id === selected" @click="emit('select', child.id)">
           <i class="led" aria-hidden="true"></i>
-          <span class="slot-id">{{ child.id }}</span>
-          <span class="slot-title">{{ child.title }}</span>
+          <span class="slot-title" :title="child.title">{{ child.title }}</span>
           <span v-if="child.status !== 'active'" class="slot-state">{{ STATUS_LABEL[child.status] }}</span>
         </button>
       </li>
@@ -72,7 +71,6 @@ const counts = computed(() => ({
 .candidate .led { background: transparent; box-shadow: inset 0 0 0 1.5px var(--amber); }
 .superseded .led { background: var(--violet); }
 .disabled .led { background: transparent; box-shadow: inset 0 0 0 1.5px var(--red); }
-.slot-id { flex: 0 0 auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-3); }
 .slot-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .superseded .slot-title, .expired .slot-title, .archived .slot-title, .disabled .slot-title { color: var(--text-3); }
 .superseded .slot-title { text-decoration: line-through; text-decoration-color: rgba(160, 190, 202, .5); }

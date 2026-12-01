@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer
 from pydantic.alias_generators import to_camel
 
+from app.core.applog import TRACE_ID
 from app.models.memory import MemoryChild as MemoryChildRow
 from app.models.memory import MemoryEvent as MemoryEventRow
 from app.models.memory import MemoryParent as MemoryParentRow
@@ -63,6 +64,7 @@ class MemoryChildOut(_CamelModel):
     event_id: str | None
     created_at: IsoTime
     forgotten_at: IsoTime | None = Field(description="用户选“忘记”的时间；停用的条目为 null")
+    source_trace_id: str | None = None
 
     @classmethod
     def from_row(cls, row: MemoryChildRow) -> "MemoryChildOut":
@@ -73,6 +75,7 @@ class MemoryChildOut(_CamelModel):
             superseded_by=row.superseded_by, recalls=row.recalls, scope_kind=row.scope_kind,
             scope_key=row.scope_key, event_id=row.event_id, created_at=row.created_at,
             forgotten_at=row.forgotten_at,
+            source_trace_id=(row.source_ref if row.source_kind == "chat" and TRACE_ID.fullmatch(row.source_ref) else None),
         )
 
 

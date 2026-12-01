@@ -51,7 +51,7 @@ const blockedReason = computed(() => {
   if (sample.value) return '这是示例对话，不能接着提问；点“新对话”后再开始。'
   if (model.checking) return '正在读取模型配置…'
   if (health.status === 'offline') return '后端未连接，暂时不能提问。'
-  return '模型尚未配置，暂时不能提问；在后端填好模型配置后点“检查配置”。'
+  return '模型尚未配置。请在设置页添加并启用模型，或配置后台默认模型，再点“检查配置”。'
 })
 const modelTag = computed(() => {
   if (model.checking) return { tone: '', text: '读取模型配置…' }

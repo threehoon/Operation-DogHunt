@@ -18,6 +18,8 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import get_settings
 from app.db.session import URL_ERRORS, _short_error, get_engine, register_database_secrets, safe_url, session_scope
 from app.repositories import memory as repo
+from app.services.memory.actions import MemoryConflict, change_child
+from app.services.memory.maintenance import reconcile
 
 # 开发样例：(父块 key, 标题, 正文, kind, status)。来源统一标“开发样例”，方便识别和清理。
 SAMPLES: tuple[tuple[str, str, str, str, str], ...] = (
@@ -105,6 +107,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     init = sub.add_parser("init", help="初始化 Milvus 集合与别名（P4）")
     init.add_argument("--force", action="store_true", help="见 vector_init.run_init 的说明")
+    for action in ("disable", "forget", "restore"):
+        action_parser = sub.add_parser(action, help=f"{action} 一条记忆；只改本机库，索引随后对账")
+        action_parser.add_argument("child_id")
+    sub.add_parser("expire", help="执行一次到期整理和向量对账")
+    sub.add_parser("rebuild", help="从关系库重建当前别名下的向量（不删除集合）")
     return parser
 
 
@@ -126,7 +133,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             if code == 0 and args.samples:
                 code = seed_samples_command()
             return code
-        return list_command(args.include_forgotten)
+        if args.command == "list":
+            return list_command(args.include_forgotten)
+        if args.command in {"expire", "rebuild"}:
+            result = reconcile(get_settings(), full=args.command == "rebuild")
+            print(f"过期 {result.expired} / 归档 {result.archived} / 索引 {result.indexed} / 清理 {result.removed} / 失败 {result.failed}")
+            if result.busy:
+                print("另一次维护正在执行；请稍后再试。", file=sys.stderr)
+            return int(bool(result.failed or result.busy))
+        try:
+            row = change_child(args.child_id, args.command)
+        except (MemoryConflict, LookupError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"已更新 {row.id}：{row.status}；向量对账请运行 expire。")
+        return 0
     except (*repo.DATABASE_UNAVAILABLE_ERRORS, IntegrityError) as exc:
         return _fail(exc)
 

@@ -13,7 +13,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import case, select
+from sqlalchemy import case, or_, select, text
 from sqlalchemy.exc import InterfaceError, OperationalError, ProgrammingError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
@@ -146,6 +146,49 @@ def list_children(session: Session, *, owner_id: str = DEFAULT_OWNER, parent_id:
         stmt = stmt.where(MemoryChild.forgotten_at.is_(None))
     limit = max(1, min(limit, MAX_CHILD_LIMIT))
     stmt = stmt.order_by(MemoryChild.updated_at.desc(), MemoryChild.id).limit(limit).offset(max(0, offset))
+    return list(session.scalars(stmt))
+
+
+def cap_recall_statement(session: Session, milliseconds: int) -> None:
+    """只缩短当前 Postgres 事务的语句超时，不改变其他请求的连接设置。"""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT set_config('statement_timeout', :timeout, true)"),
+                        {"timeout": f"{milliseconds}ms"})
+
+
+def _recallable(now: datetime, owner_id: str):
+    return (
+        MemoryChild.owner_id == owner_id,
+        MemoryChild.status == "active",
+        MemoryChild.forgotten_at.is_(None),
+        or_(MemoryChild.expires_at.is_(None), MemoryChild.expires_at > now),
+    )
+
+
+def list_fixed_preferences(session: Session, now: datetime, *, owner_id: str = DEFAULT_OWNER) -> list[MemoryChild]:
+    stmt = (select(MemoryChild)
+            .where(*_recallable(now, owner_id), MemoryChild.kind == "explicit", MemoryChild.scope_kind == "global",
+                   or_(MemoryChild.event_id.is_(None), MemoryChild.event_id == ""))
+            .order_by(MemoryChild.updated_at.desc(), MemoryChild.id).limit(5))
+    return list(session.scalars(stmt))
+
+
+def list_indexed_parents(session: Session, ids: Sequence[str], model_id: str, *,
+                         owner_id: str = DEFAULT_OWNER) -> set[str]:
+    stmt = select(MemoryParent.id).where(MemoryParent.id.in_(ids), MemoryParent.owner_id == owner_id,
+                                         MemoryParent.embed_state == "indexed", MemoryParent.embed_model == model_id)
+    return set(session.scalars(stmt))
+
+
+def list_indexed_memories(session: Session, ids: Sequence[str], now: datetime, model_id: str,
+                          event_id: str | None, *, owner_id: str = DEFAULT_OWNER) -> list[MemoryChild]:
+    stmt = (select(MemoryChild).join(MemoryParent, MemoryChild.parent_id == MemoryParent.id)
+            .where(*_recallable(now, owner_id), MemoryParent.owner_id == owner_id,
+                   MemoryChild.id.in_(ids), MemoryChild.embed_state == "indexed", MemoryChild.embed_model == model_id))
+    if event_id is not None:
+        global_scope = ((MemoryChild.scope_kind == "global") &
+                        or_(MemoryChild.event_id.is_(None), MemoryChild.event_id == ""))
+        stmt = stmt.where(or_(MemoryChild.event_id == event_id, global_scope) if event_id else global_scope)
     return list(session.scalars(stmt))
 
 
