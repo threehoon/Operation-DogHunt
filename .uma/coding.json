@@ -50,17 +50,36 @@
     },
     {
       "name": "spread-pilot-tests",
-      "argv": ["sh", "-c", "cd backend && uv --no-cache run --offline --locked --no-sync python -m unittest discover -s tests -p 'test_spread_pilot.py' -v"],
+      "argv": [
+        "sh",
+        "-c",
+        "cd backend && uv --no-cache run --offline --locked --no-sync python -m unittest discover -s tests -p 'test_spread_pilot.py' -v"
+      ],
       "kind": "test",
       "origin": "Local NBA spread pilot; uses installed backend environment with no downloads",
-      "coverage": ["backend/app/services/spread_pilot/**", "backend/app/services/odds/season.py", "backend/app/services/odds/schedule.py", "backend/app/services/odds/board.py", "backend/tests/test_spread_pilot.py", "scripts/fetch_nba_odds.py"]
+      "coverage": [
+        "backend/app/services/spread_pilot/**",
+        "backend/app/services/odds/season.py",
+        "backend/app/services/odds/schedule.py",
+        "backend/app/services/odds/board.py",
+        "backend/tests/test_spread_pilot.py",
+        "scripts/fetch_nba_odds.py"
+      ]
     },
     {
       "name": "frontend-build",
-      "argv": ["npm", "--prefix", "frontend", "run", "build"],
+      "argv": [
+        "npm",
+        "--prefix",
+        "frontend",
+        "run",
+        "build"
+      ],
       "kind": "build",
       "origin": "frontend/package.json: type-check plus Vite production build",
-      "coverage": ["frontend/**"]
+      "coverage": [
+        "frontend/**"
+      ]
     },
     {
       "name": "storage-compose-config",
@@ -125,17 +144,29 @@
     },
     {
       "name": "backend-bge-benchmark",
-      "argv": ["sh", "-c", "cd backend && uv run --offline --locked --no-sync python -m app.services.memory.evaluate"],
+      "argv": [
+        "sh",
+        "-c",
+        "cd backend && uv run --offline --locked --no-sync python -m app.services.memory.evaluate"
+      ],
       "kind": "test",
       "origin": "P5.5 real local BGE-M3 evaluation; no downloads, fails when the embed extra or cached weights are absent",
-      "coverage": ["backend/**"]
+      "coverage": [
+        "backend/**"
+      ]
     },
     {
       "name": "backend-pg-isolated",
-      "argv": ["python3", "scripts/test_memory_postgres.py"],
+      "argv": [
+        "python3",
+        "scripts/test_memory_postgres.py"
+      ],
       "kind": "test",
       "origin": "Disposable real PostgreSQL migration, backup/restore and index rebuild verification; requires PostgreSQL binaries in PATH",
-      "coverage": ["backend/**", "scripts/test_memory_postgres.py"]
+      "coverage": [
+        "backend/**",
+        "scripts/test_memory_postgres.py"
+      ]
     },
     {
       "name": "backend-vector-integration",
@@ -148,6 +179,32 @@
       "origin": ".uma/coding.json: real Milvus integration tests (P4 gate); needs make storage-up",
       "coverage": [
         "backend/**"
+      ]
+    },
+    {
+      "name": "frontend-component-imports",
+      "argv": [
+        "node",
+        "frontend/scripts/check-component-imports.mjs"
+      ],
+      "kind": "lint",
+      "origin": ".uma/coding.json: 单文件组件模板里用到的 PascalCase 组件必须有导入（vue-tsc 与 vite build 都不会报未解析组件，只在运行时打一条 warn）",
+      "coverage": [
+        "frontend/src/**",
+        "frontend/scripts/check-component-imports.mjs"
+      ]
+    },
+    {
+      "name": "frontend-focus-ring",
+      "argv": [
+        "node",
+        "frontend/scripts/check-focus-ring.mjs"
+      ],
+      "kind": "lint",
+      "origin": ".uma/coding.json: 关掉输入控件原生 outline 的规则必须在同一文件里给出 :focus-visible / :focus-within，否则键盘用户看不到焦点位置（vue-tsc 与构建都不检查样式语义）",
+      "coverage": [
+        "frontend/src/**",
+        "frontend/scripts/check-focus-ring.mjs"
       ]
     }
   ]

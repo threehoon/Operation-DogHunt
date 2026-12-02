@@ -121,7 +121,7 @@ class MemoryLifecycleTests(MemoryTestCase):
                 return parse(payload(), turn)
 
             with patch("app.tasks.memory_jobs.extract_turn", side_effect=extractor), patch.object(
-                    service, "_build", AsyncMock(return_value=("instructions", "redacted", {}, None))), patch.object(
+                    service, "_build", AsyncMock(return_value=("instructions", "redacted", {}, None, {}))), patch.object(
                     service, "request_model", AsyncMock(return_value=ChatResponse(reply="测试回答", model="fake"))):
                 jobs.start()
                 try:

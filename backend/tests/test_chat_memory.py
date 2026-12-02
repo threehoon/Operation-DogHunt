@@ -87,7 +87,9 @@ class ChatMemoryTests(unittest.IsolatedAsyncioTestCase):
         cfg = self.settings.model_copy(update={"memory_mode": "on"})
         with patch.object(service, "recall_memory", AsyncMock(side_effect=RuntimeError("敏感错误内容"))), \
                 patch.object(service, "request_model", AsyncMock(return_value=self.reply)) as model:
-            self.assertEqual(await service.chat(self.request, cfg), self.reply)
+            answer = await service.chat(self.request, cfg)
+            # 回答本身不变，只是多了本轮耗时这类展示字段。
+            self.assertEqual((answer.reply, answer.model, answer.usage), (self.reply.reply, self.reply.model, self.reply.usage))
         self.assertNotIn("<memory_notes", model.call_args.args[2])
         log, = self.recall_logs()
         self.assertEqual(log["reason"], "error")

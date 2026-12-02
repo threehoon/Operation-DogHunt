@@ -2,7 +2,7 @@
 
 API 可以理解成程序之间的“服务窗口”：地址决定去哪里，请求方法和参数决定办什么事。本目录集中记录 Operation DogHunt 实际使用的接口，避免改了代码却漏改说明。
 
-核对日期：2026-12-01（模型管理和三种协议；验证使用模拟上游）；2026-11-18（P5：新增可选 HTTP 嵌入说明及健康状态；未联网调用）。历史核对：2026-11-17（Asia/Shanghai），本轮新增 `/api/v1/memory` 两条只读接口（P3），`/health/storage` 的 Milvus 改为真实状态、Milvus 19530 改为后端已连接（P4）；2026-11-16 新增 `/api/v1/health/storage` 和“本机开发存储”一节；其余各节为 2026-11-15 在 Git HEAD `ed9c1cf` 上的核对结果。本清单只核对实现和配置位置，未调用供应商，不代表接口当前联网可用。
+核对日期：2026-12-02（P4：新增内部只读路由 `GET /api/v1/chat/usage`（聊天成本与延迟面板），不新增外部地址、未调用供应商）；2026-12-02（P3：新增内部只读路由 `GET /api/v1/predictions/calibration`，读聊天归档与赛季比分算按档位命中率；不新增外部地址，未调用供应商）、2026-12-02（受限联网：新增 Tavily 与 Brave 检索地址；Tavily 用真实 Key 检索两次均成功，Brave 只核对端点与控制台、未配置 Key）；2026-12-01（模型管理和三种协议；验证使用模拟上游）；2026-11-18（P5：新增可选 HTTP 嵌入说明及健康状态；未联网调用）。历史核对：2026-11-17（Asia/Shanghai），本轮新增 `/api/v1/memory` 两条只读接口（P3），`/health/storage` 的 Milvus 改为真实状态、Milvus 19530 改为后端已连接（P4）；2026-11-16 新增 `/api/v1/health/storage` 和“本机开发存储”一节；其余各节为 2026-11-15 在 Git HEAD `ed9c1cf` 上的核对结果。本清单只核对实现和配置位置，未调用供应商，不代表接口当前联网可用。
 
 ## 外部服务
 
@@ -17,6 +17,10 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 | DunkAPI：伤病 | `POST https://mcp.dunkapi.com/v1/get_injuries` | [dunkapi.py](../../backend/app/integrations/dunkapi.py) 的 `BASE_URL` + 工具名；[injuries.py](../../backend/app/services/odds/injuries.py) 调用 | 更新盘口后的后台补充数据；未配置 Key 则跳过 |
 | DunkAPI：球队节奏、攻防效率等 | `POST https://mcp.dunkapi.com/v1/get_team_stats` | 同一 `BASE_URL`；[team_stats.py](../../backend/app/services/odds/team_stats.py) 调用 | 更新盘口后的后台补充数据；未配置 Key 则跳过 |
 | DunkAPI：排名 | `POST https://mcp.dunkapi.com/v1/get_standings` | 同一 `BASE_URL`；`CREDITS` 允许名单 | 仅适配层允许调用，当前没有业务调用入口 |
+| Tavily 检索（受限联网） | `POST https://api.tavily.com/search` | [websearch.py](../../backend/app/integrations/websearch.py) 的 `TAVILY_URL`；`DOGHUNT_WEB_SEARCH_PROVIDER=tavily` 与 `DOGHUNT_WEB_SEARCH_API_KEY` | 已在用：Agent 模式查伤病、轮换、交易、赛程四类事实时调用；2026-12-02 用真实 Key 实测可达（免费档每月 1000 次）；未配置 Key 时不发请求 |
+| Brave 检索（受限联网） | `GET https://api.search.brave.com/res/v1/web/search` | 同一模块的 `BRAVE_URL`；`DOGHUNT_WEB_SEARCH_PROVIDER=brave` | 备选，本机未配置：不支持域名限定，只查一段全网结果；按域名分级后只把 A/B/C 级结果交给模型 |
+
+检索服务的申请入口也留一份，方便换 Key：Tavily 控制台 <https://app.tavily.com/home>（API Key 在控制台首页或 API Keys 页，文档 <https://docs.tavily.com>）；Brave 入口 <https://brave.com/search/api/>，Key 在控制台 <https://api-dashboard.search.brave.com/app/keys>。这些是申请与管理密钥的地方，不是程序调用的地址；程序只请求上表的两个 Endpoint。
 
 网页的公开供应商预设及协议见 [ModelSettings.vue](../../frontend/src/components/settings/ModelSettings.vue)。预设只填表单，不访问供应商；实际使用的根地址可以在保存前调整。阿里云百炼、LINK42 和自定义项需要填写供应商给出的地址。
 
@@ -32,6 +36,8 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 | The Odds API | Query：`regions=us`、`markets=spreads,totals`、`oddsFormat=decimal`、`dateFormat=iso`、`commenceTimeFrom` | Query 中的 `apiKey`；`THE_ODDS_API_KEY`，环境变量优先，其次根目录 `.env.local`；[示例](../../.env.example) | 点击“更新盘口”或手动执行脚本；不要复制带 Key 的完整 URL |
 | BALLDONTLIE | 近期：`dates[]`；整季：`seasons[]`、可选 `start_date` / `end_date`；分页：`per_page=100`、`cursor` | `Authorization: …`，没有 `Bearer` 前缀；`BALLDONTLIE_API_KEY`，环境变量优先，其次根目录 `.env.local` | 盘口成功保存后后台更新；整季比分约 6 小时内不重复；两类取数共用限速器 |
 | DunkAPI | 伤病 JSON：`{"league":"nba"}`；效率 JSON：`{"season":赛季年份,"season_type":"regular"}` | `x-api-key: …`；`DUNKAPI_API_KEY`，环境变量优先，其次根目录 `.env.local` | 盘口成功保存后后台更新；伤病约 4 小时、效率约 20 小时内不重复 |
+| Tavily 检索 | JSON：`query`、`max_results`、`search_depth=basic` | Key 放在请求体的 `api_key`；`DOGHUNT_WEB_SEARCH_API_KEY`，环境变量优先，其次 `backend/.env` | 模型调用 `web_fact` 时；一次回答最多 3 次，失败不重试 |
+| Brave 检索 | Query：`q`、`count` | `X-Subscription-Token` 请求头；同一个 Key 变量 | 同上 |
 
 上表间隔来自项目缓存规则；DunkAPI 本地账本上限为每月 450 credits，允许名单记录伤病 2、球队效率 5、排名 2 credits。这些是当前代码的预算约束，不代表已重新核实供应商最新套餐。维护文档无需刷新真实数据或消耗模型额度。
 
@@ -55,13 +61,16 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 | `POST` | `http://127.0.0.1:8000/api/v1/chat` | 等完整回答后返回；调用模型，可能计费 | 同上 |
 | `POST` | `http://127.0.0.1:8000/api/v1/chat/stream` | 逐段返回回答；调用模型，可能计费 | 同上 |
 | `GET` | `http://127.0.0.1:8000/api/v1/odds` | 只读本地盘口快照；不刷新供应商 | [odds.py](../../backend/app/api/routes/odds.py) |
+| `GET` | `http://127.0.0.1:8000/api/v1/predictions/spread-pilot` | 预测记录页读取已配置的 SQLite 让分台账。返回清单、记录、正式样本汇总和锁定覆盖率。账本不存在时返回空台账，读取失败返回 503 | [后端路由](../../backend/app/api/routes/predictions.py) · [前端调用](../../frontend/src/api/spreadPilot.ts) |
+| `GET` | `http://127.0.0.1:8000/api/v1/predictions/calibration` | 按把握档位（高/中/低 × 让分、总分）统计样本、胜负走、命中率与平均误差：读本机聊天归档的分析卡与赛季最终比分，只读；样本不足或高档位没跑赢低档位时带 `warnings`；响应 `Cache-Control: no-store`，读取失败 503 | [后端路由](../../backend/app/api/routes/predictions.py) · [实现](../../backend/app/services/calibration.py) · [前端调用](../../frontend/src/api/calibration.ts) |
+| `GET` | `http://127.0.0.1:8000/api/v1/chat/usage` | 最近 50 次完成回答的延迟与成本：平均/最慢耗时、首字延迟、输入输出 token、各工具调用次数；配置了每百万 token 价格时折算成本；响应 `Cache-Control: no-store`，读取失败 503 | [后端路由](../../backend/app/api/routes/chat.py) · [聚合](../../backend/app/services/chat/usage.py) · [前端调用](../../frontend/src/api/chatUsage.ts) |
 | `POST` | `http://127.0.0.1:8000/api/v1/odds/refresh` | 请求新盘口并后台补充赛程、伤病、球队效率和整季比分；可能消耗额度 | 同上、[board.py](../../backend/app/services/odds/board.py) |
 | `GET` | `http://127.0.0.1:8000/api/v1/logs/traces` | 调用日志列表（Query：`days` 1–14、`kind`、`problems_only`、`q`、`cursor`、`limit`）；只读本机日志文件，只接受本机请求，这里的请求不记日志 | [logs.py](../../backend/app/api/routes/logs.py) |
 | `GET` | `http://127.0.0.1:8000/api/v1/logs/traces/{trace_id}` | 一次调用的全部日志、触发的后台任务和聊天存档；编号格式 12 位十六进制，后台任务带 `task-` 前缀 | 同上 |
 | `GET` | `http://127.0.0.1:8000/api/docs` | 自动生成的接口说明页面 | [main.py](../../backend/app/main.py) |
 | `GET` | `http://127.0.0.1:8000/api/openapi.json` | OpenAPI：供程序读取的接口格式说明 | 同上 |
 
-所有经过后端的响应都带 `X-Trace-Id` 响应头（调用编号，由 [trace_middleware.py](../../backend/app/core/trace_middleware.py) 生成，`/api/v1/logs` 除外），前端报错提示据此链接到 `/logs?trace=编号` 页面。接口总前缀由 `main.create_app` 的 `/api/v1` 决定，具体路由由 [api/router.py](../../backend/app/api/router.py) 注册。前端调用位置：[client.ts](../../frontend/src/api/client.ts)、[chat.ts](../../frontend/src/api/chat.ts)、[health.ts](../../frontend/src/api/health.ts)、[odds.ts](../../frontend/src/api/odds.ts)。当前没有单独暴露的伤病、球队效率、正式预测或统计后端 API；长期记忆从页面调用 [memory.ts](../../frontend/src/api/memory.ts) 读取或管理本机库，不另设外部调用地址。
+所有经过后端的响应都带 `X-Trace-Id` 响应头（调用编号，由 [trace_middleware.py](../../backend/app/core/trace_middleware.py) 生成，`/api/v1/logs` 除外），前端报错提示据此链接到 `/logs?trace=编号` 页面。接口总前缀由 `main.create_app` 的 `/api/v1` 决定，具体路由由 [api/router.py](../../backend/app/api/router.py) 注册。前端调用位置：[client.ts](../../frontend/src/api/client.ts)、[chat.ts](../../frontend/src/api/chat.ts)、[health.ts](../../frontend/src/api/health.ts)、[odds.ts](../../frontend/src/api/odds.ts)。预测试点写入由 CLI 负责；效果统计页的指标仍是沙盘演示数据，页顶「按把握档位的命中率」读真实聊天归档（`calibration.ts`）。长期记忆从页面调用 [memory.ts](../../frontend/src/api/memory.ts) 读取或管理本机库。
 
 ## 本机开发存储（Docker）
 
@@ -100,6 +109,9 @@ Skill 是 AI 执行任务时遵循的维护流程，不是后台监听器。手�
 
 | 日期 | 变化 | 依据与验证边界 |
 | --- | --- | --- |
+| 2026-12-02 | P4：新增内部只读路由 `GET /api/v1/chat/usage`（聊天的成本与延迟） | 对照 `routes/chat.py`、`services/chat/usage.py`、`config.py` 的价格项；离线测试 511 项通过，未新增外部地址、未调用供应商 |
+| 2026-12-02 | P3：新增内部只读路由 `GET /api/v1/predictions/calibration`（按把握档位命中率） | 对照 `routes/predictions.py`、`services/calibration.py`、`services/odds/season.py`；离线测试 492 项通过（含新增 21 项校准测试），未新增外部地址、未调用供应商 |
+| 2026-12-01 | 新增全场让分台账只读路由 | 使用隔离 SQLite 样例经真实后端与 Vite 代理读回台账。外部地址不变 |
 | 2026-11-17 | P3：新增 `GET /api/v1/memory`、`GET /api/v1/memory/children/{child_id}`；P4：`/health/storage` 的 `milvus` 改为真实状态（`MilvusHealth`），后端开始连接 Milvus 19530（`DOGHUNT_MILVUS_URI` 等变量） | 对照 `router.py`、`routes/memory.py`、`schemas/memory.py`、`routes/health.py`、`schemas/health.py`、`config.py`、`vectorstore.py`、`.env.example`；离线 302 项与两组集成测试通过（`coding_check`，P4 复核修复后）；8010 端口实测（实现方报告）：`/memory` 200、`/children/nope` 404、`/health/storage` ok 且不含密码，停 Milvus 时 200 + `degraded`、约 0.005 秒；前端未调用；没有新增外部服务 |
 | 2026-11-16 | P2：新增 `GET /api/v1/health/storage`；后端开始连接 PostgreSQL，连接变量 `DOGHUNT_DB_*` / `DOGHUNT_DATABASE_URL` | 对照 `router.py`、`routes/health.py`、`config.py`、`db/session.py`；本机 8010 端口实测：库在时 `status=ok`、`revision=0001`，停 Postgres 后 HTTP 200 + `degraded`，两次响应和日志都不含密码；前端未调用 |
 | 2026-11-16 | 新增本机开发存储：PostgreSQL 5432、Milvus 19530 与 9091 健康检查 | P1 实际起容器核对：`make storage-check` 通过，三个端口只绑 127.0.0.1；后端尚未接入；没有改动外部服务和后端路由 |

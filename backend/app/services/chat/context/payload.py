@@ -33,19 +33,34 @@ def _trim(event: OddsEvent, card: dict | None) -> OddsEvent:
     return event.model_copy(update={"bookmakers": books}) if books else event
 
 
+def serialize_context(payload: dict) -> str:
+    """保留来源资料和分析结果，只省略可从比赛或因素上下文得到的字段。"""
+    cards = payload["analysis"]
+    if cards:
+        compact = {}
+        for event_id, card in cards.items():
+            compact[event_id] = {key: value for key, value in card.items()
+                                 if key not in {"event_id", "home", "away", "commence_time", "book", "version"}}
+            compact[event_id]["factors"] = [
+                {key: value for key, value in factor.items() if key != "rank" and value is not None}
+                for factor in card["factors"]
+            ]
+        payload = {**payload, "analysis": compact}
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
 def odds_context(board: OddsBoard, selection: OddsSelection | None, messages: list[ChatMessage] | None = None,
                  history: list[tuple[str, Lines]] | None = None, schedule: dict | None = None,
                  injuries: dict | None = None, season: dict | None = None, team_stats: dict | None = None) -> str:
     """schedule、injuries、season、team_stats 是对应 load_* 的结果，None 表示没有可用资料。"""
-    return json.dumps(build_payload(board, selection, messages, history, schedule, injuries, season, team_stats),
-                      ensure_ascii=False, separators=(",", ":"))
+    return serialize_context(build_payload(board, selection, messages, history, schedule, injuries, season, team_stats))
 
 
 def build_payload(board: OddsBoard, selection: OddsSelection | None, messages: list[ChatMessage] | None = None,
                   history: list[tuple[str, Lines]] | None = None, schedule: dict | None = None,
                   injuries: dict | None = None, season: dict | None = None, team_stats: dict | None = None,
                   stats: dict | None = None) -> dict:
-    """和 odds_context 相同，返回未转成 JSON 的字典，供聊天服务另取 analysis 推给网页和存档。
+    """返回完整资料，analysis 按原有结构推给网页和存档。
     stats 非空时写入 analysis_ms、cache_hits、cache_misses。"""
     events = board.events
     focus = None

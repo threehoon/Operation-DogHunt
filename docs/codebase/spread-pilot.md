@@ -2,7 +2,7 @@
 
 [返回代码地图](../../CODEBASE.md) · [数据来源](data-sources.md)
 
-核对范围：2026-12-01，`spread-v1` 命令行、按日赛前清单、赛后入账核对与相关离线测试。网站的记录与统计未连接本试点，旧聊天分析卡也不参与正式记录。
+核对范围为 2026-12-01，基准 `a30623e` 加本次改动（新增离线回测命令）。`spread-v1` 命令行负责建清单、锁定、结算和回测，网站预测记录页读取同一份账本。旧聊天分析卡和效果统计里的沙盘数据独立运行。统计页顶部的「按把握档位的命中率」读的是聊天归档的分析卡与赛季最终比分，只读、不改这本台账，见 [backend.md](backend.md)。
 
 ## 一场球怎么分析
 
@@ -33,6 +33,7 @@ pilot show --event "$EV" --book "$BOOK"
 pilot settle --season "$POST" --event "$EV" --book "$BOOK"
 pilot reconcile --day "$DAY" --book "$BOOK" --odds "$ODDS"
 pilot report --book "$BOOK"
+pilot backtest
 ```
 
 `preview` 是只读预览。早于采集窗口的盘口、缺采集完成时间的旧快照、无法确认常规赛身份的候选都只供诊断。`freeze` 默认写入被 Git 忽略的 `data/app/spread-pilot.sqlite3`，显式传 `--ledger` 可使用另一份账本（参数写在子命令前）。试点按 `America/New_York`（含夏令时）确定美东比赛日期，运行环境需要提供该时区数据。
@@ -40,12 +41,18 @@ pilot report --book "$BOOK"
 ## 按日核对有没有漏记
 
 - **赛前固定清单。** `plan` 读取整季快照里的当日常规赛赛程。选择 `through` 等于当天美东日期且有采集完成时间的快照，在当天最早一场进入锁定窗口前运行。任何一场开球时间无法确认时，先取得赛程完整的快照。首次保存的名单和来源 SHA-256 固定在账本，空赛程也可以保存。已有该日锁定记录时，禁止补建清单。
-- **按两来源较早的时间锁定。** 同一天、同主客队和比分方 ID 的比赛，若盘口开球时间与清单不同，以两者较早的时间计算采集和锁定窗口。运行 `preview` 可查该场的 `capture_opens_at`、`cutoff_at` 和 `lock_closes_at`。`freeze` 保存两个开球时间，写入前在同一事务复核窗口。
+- **按两来源较早的时间锁定。** 同一天、同主客队和比分方 ID 的比赛，若盘口开球时间与清单不同，以两者较早的时间计算采集和锁定窗口。清单须在这个锁定窗口开启前保存。运行 `preview` 可查该场的 `capture_opens_at`、`cutoff_at` 和 `lock_closes_at`。`freeze` 写入前在同一事务复核清单保存时刻和窗口，并保存两个开球时间。
 - **赛后逐场核对。** `reconcile` 根据美东比赛日、平台、方法版本和比分方比赛 ID 查账。逐场列出等待锁定、错过锁定、已锁定待结算和已结算。旧记录若违反按清单计算的窗口，标记 `frozen_time_conflict` 并排除在覆盖率外。清单外的记录单列。覆盖率是「清单内按时锁定场数 ÷ 清单场数」。结果以本次读到的账本为准。未锁定场次按保存的清单窗口判断是否错过，核对时钟取自本次读取开始时。
-- **查看漏记证据。** `--odds` 可省略或重复。逐份列出缺少比赛或所选平台、报价过期、采集在窗口外或存在可用报价等情况。证据以传入的快照为限，并列出不同的盘口开球时间和这份快照适用的截止时间。延期和改期仍由人工核对。`reconcile` 只读。结算使用 `settle`，`report` 按所有已锁定记录计算预测和模拟指标。
+- **查看漏记证据。** `--odds` 可省略或重复。逐份列出缺少比赛或所选平台、报价过期、采集在窗口外或存在可用报价等情况。证据以传入的快照为限，并列出不同的盘口开球时间和这份快照适用的截止时间。延期和改期仍由人工核对。`reconcile` 只读。结算使用 `settle`。
+- **正式汇总。** `report` 与网页按同一口径筛选清单和锁定时窗。清单外、旧账本中迟建清单或锁定时间冲突的记录仍可查看原有结算，归为诊断记录。锁定覆盖率的分母是全部清单比赛，包括错过锁定的场次。
+
+## 在网页查看试点
+
+打开 `/records` 后从 `GET /api/v1/predictions/spread-pilot` 读取锁定覆盖率、判断、结算和同样本误差。点记录详情查看当时的报价和快照依据。刷新只读取账本。默认读取 `data/app/spread-pilot.sqlite3` 的 `fanduel` 和当前方法版本，后台可通过 `DOGHUNT_SPREAD_PILOT_LEDGER_PATH` 和 `DOGHUNT_SPREAD_PILOT_BOOK` 指定与 CLI 的 `--ledger`、`--book` 一致的值。账本还未创建时返回空台账。
 
 ## 怎样判断方法有没有用
 
+- **先跑离线回测。** `pilot backtest`（项目根目录也可 `make backtest`）只用本地比分和历史盘口快照，不访问供应商、不调用模型。它按 as-of 规则对每场已结束比赛重算估计，输出可回测场次、跳过原因、模型与朴素基线的 MAE、偏置和 RMSE；传入或自动发现盘口快照时，再输出同样本的市场 MAE、模型 MAE 和按分歧门槛的命中率。`--season` 可指定 `season.json`、快照目录或数据根目录，`--odds` 可重复指定，`--no-market` 跳过盘口对照，`--json` 输出原始报告。2026-12-01 实测：303 场已结束比赛里 225 场可回测，模型 MAE 11.77 分、偏置 -0.01，朴素基线 12.55 分，只差 0.78 分；28 场有盘口对照的比赛市场 MAE 11.96 分、模型 15.91 分，按 2 分分歧下注命中 5/21。样本少时命中率波动大，只能看方向；改方法前后跑同一命令比较，不用单场结果下结论。
 - **预测误差**：只用相同一组同时有最终比分、估计和盘口的比赛，包括 `pass`。分别报告完整方法、去掉近期修正的基础方法、盘口隐含分差的平均绝对误差（MAE）。结果分别回答“近期修正有没有增加价值”和“估计有没有比盘口更准”。
 - **方向和模拟**：另列锁定场数、等待结算、资料不足、通过/有方向、赢输走盘和覆盖率；方向胜率不含走盘；固定每个已结算方向 1 单位，赢为锁定十进制赔率减 1，输为 −1，走盘为 0。平均误差低不等于模拟收益为正，模拟也不代表实际成交。
 - **样本规则**　开始收集前先固定同一平台和连续观察区间，每个比赛日提前建清单，并在时窗内录入全部符合规则的比赛。没有报价也保留资料不足，错过的场次用 `reconcile` 核对。改规则用新版本、另开后续样本。旧快照仅供诊断。有效性要等连续前瞻样本积累后再评估。
@@ -55,4 +62,6 @@ pilot report --book "$BOOK"
 - [命令行](../../backend/app/services/spread_pilot/__main__.py)：显式读取已存快照及账本。
 - [预测方法](../../backend/app/services/spread_pilot/method.py)、[赛前规则](../../backend/app/services/spread_pilot/prediction.py)、[快照校验](../../backend/app/services/spread_pilot/snapshots.py)。
 - [按日清单与逐场核对](../../backend/app/services/spread_pilot/planning.py)，[账本](../../backend/app/services/spread_pilot/ledger.py)，[结算与统计](../../backend/app/services/spread_pilot/settlement.py)。
-- [离线回归](../../backend/tests/test_spread_pilot.py)使用固定时钟和临时账本，覆盖估计的盘口独立性、重复锁定、赛果匹配与同样本对照，也覆盖空盘口漏记、两来源开球时间不同、并发锁定和旧账本兼容。UMA 检查名 `spread-pilot-tests`。
+- [只读 API](../../backend/app/api/routes/predictions.py) · [记录页台账](../../frontend/src/components/records/SpreadPilotRecords.vue)。
+- [离线回测](../../backend/app/services/spread_pilot/backtest.py)：按 as-of 规则重算整季，输出模型与朴素基线误差，可选对盘口对照与分歧命中率；不读写账本、不联网。
+- [离线回归](../../backend/tests/test_spread_pilot.py)使用固定时钟和临时账本，覆盖估计的盘口独立性、重复锁定、赛果匹配与同样本对照，也覆盖空盘口漏记、两来源开球时间不同、并发锁定和旧账本兼容；`TestBacktest` 覆盖回测的跳过原因、盘口匹配、门槛样本数和命令行 JSON 输出。UMA 检查名 `spread-pilot-tests`。

@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import DemoRibbon from '@/components/common/DemoRibbon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import RecordDrawer from '@/components/records/RecordDrawer.vue'
 import RecordFilters from '@/components/records/RecordFilters.vue'
+import SpreadPilotRecords from '@/components/records/SpreadPilotRecords.vue'
 import { dateTime, price } from '@/components/odds/format'
 import { downloadCsv, recordsToCsv } from '@/components/records/csv'
 import { MARKET_LABEL, STATE_LABEL, STATE_TONE, matchup, percent, pickText, stateOf, units } from '@/components/records/labels'
@@ -11,10 +13,12 @@ import type { RecordState } from '@/components/records/labels'
 import { useRecordScope } from '@/composables/useRecordScope'
 import { summarize } from '@/domain/metrics'
 import { settle } from '@/domain/settlement'
-import { demoEnabled, setDemo } from '@/stores/demo'
+import { demoEnabled } from '@/stores/demo'
 import type { PredictionRecord } from '@/types/records'
 
 const { filters, records, strategies, query, reset } = useRecordScope()
+const route = useRoute()
+const showingDemo = computed(() => demoEnabled.value && route.query.demo === '1')
 const search = ref('')
 const result = ref<'all' | RecordState>('all')
 const selected = ref<PredictionRecord | null>(null)
@@ -26,18 +30,25 @@ const summary = computed(() => summarize(rows.value.map(row => row.record)))
 function resetAll() { reset(); search.value = ''; result.value = 'all' }
 function inspect(record: PredictionRecord) { selected.value = record; open.value = true }
 function exportRows() { downloadCsv('DogHunt-演示预测记录.csv', recordsToCsv(rows.value.map(row => row.record), demoEnabled.value)) }
-watch(demoEnabled, () => { open.value = false; selected.value = null })
+watch(showingDemo, () => { open.value = false; selected.value = null })
 </script>
 
 <template>
   <section class="page records-page">
     <header class="page-head">
       <div><p class="overline"><b>03</b>二号工位</p><h1 class="page-title">预测记录</h1><p class="page-sub">留下当时的判断、盘口与依据，逐条核对赛后结果。</p></div>
-      <div class="page-actions"><RouterLink class="btn" :to="{ path: '/statistics', query }">查看效果统计 ↗</RouterLink><button class="btn btn--primary" :disabled="!rows.length" @click="exportRows">导出筛选结果 CSV</button></div>
+      <div v-if="demoEnabled" class="page-actions">
+        <template v-if="showingDemo">
+          <RouterLink class="btn" :to="{ query: { ...route.query, demo: undefined } }">返回真实台账</RouterLink>
+          <RouterLink class="btn" :to="{ path: '/statistics', query }">查看演示统计 ↗</RouterLink>
+          <button class="btn btn--primary" :disabled="!rows.length" @click="exportRows">导出筛选结果 CSV</button>
+        </template>
+        <RouterLink v-else class="btn" :to="{ query: { ...route.query, demo: '1' } }">查看演示数据</RouterLink>
+      </div>
     </header>
-    <DemoRibbon v-if="demoEnabled" reason="预测记录接口尚未接入；本页与效果统计共用同一套演示记录。" />
-    <EmptyState v-else title="暂无正式预测记录"><p>正式记录与赛果存储尚未接入。可以打开演示，查看记录筛选和复盘详情。</p><template #actions><button class="btn btn--primary" @click="setDemo(true)">查看演示数据</button><RouterLink class="btn" to="/matches">去选比赛</RouterLink></template></EmptyState>
-    <template v-if="demoEnabled">
+    <SpreadPilotRecords v-if="!showingDemo" />
+    <template v-else>
+      <DemoRibbon reason="与效果统计页面共用同一套演示记录。" />
       <RecordFilters v-model="filters" :strategies="strategies" @reset="resetAll" />
       <div class="record-search panel panel-pad"><label class="search"><span class="label">搜索记录</span><input v-model="search" class="input" type="search" aria-label="搜索球队或记录编号" placeholder="球队 / 记录编号" /></label><label><span class="label">结算结果</span><select v-model="result" class="select" aria-label="结算结果"><option value="all">全部结果</option><option v-for="(label, key) in STATE_LABEL" :key="key" :value="key">{{ label }}</option></select></label><span class="text-3">时间均为北京时间 · 导出与当前列表一致</span></div>
       <div class="summary-grid">
@@ -55,7 +66,7 @@ watch(demoEnabled, () => { open.value = false; selected.value = null })
       <EmptyState v-else title="没有符合筛选条件的记录"><p>试试其他时间、记录来源或球队。历史模拟主要分布在更早的日期。</p><template #actions><button class="btn" @click="resetAll">重置筛选</button></template></EmptyState>
       <p class="page-note">赛前记录、历史模拟和人工补录分开查看；系统判断与个人判断分开统计。演示记录仅供查看与导出，不写入正式存储。</p>
     </template>
-    <RecordDrawer v-if="selected" v-model:open="open" :record="selected" :demo="demoEnabled" />
+    <RecordDrawer v-if="showingDemo && selected" v-model:open="open" :record="selected" demo />
   </section>
 </template>
 
@@ -66,7 +77,16 @@ watch(demoEnabled, () => { open.value = false; selected.value = null })
 .search { flex: 1; min-width: 180px; max-width: 420px; }
 .record-search > span { margin-left: auto; padding-bottom: 7px; font-size: 12px; }
 
-/* 四个读数排成一条仪表带：一个外框，中间用发丝线隔开。 */
+@media (max-width: 700px) {
+  .record-search > span { width: 100%; margin-left: 0; padding-bottom: 0; }
+  .search { max-width: none; }
+  .page-actions { width: 100%; }
+  .page-actions > * { flex: 1; }
+}
+</style>
+
+<style>
+.records-page {
 .summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 22px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: linear-gradient(180deg, rgba(17, 25, 32, .86), rgba(11, 16, 21, .86)); box-shadow: inset 0 1px 0 rgba(200, 232, 238, .045); }
 .summary-grid article.panel { min-width: 0; padding: 18px 22px 16px; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: none; box-shadow: none; }
 .summary-grid article.panel:first-child { border-left: 0; }
@@ -98,10 +118,7 @@ watch(demoEnabled, () => { open.value = false; selected.value = null })
 @media (max-width: 700px) {
   .summary-grid article.panel { padding: 14px 14px 12px; }
   .summary-grid strong { font-size: 26px; }
-  .record-search > span { width: 100%; margin-left: 0; padding-bottom: 0; }
-  .search { max-width: none; }
-  .page-actions { width: 100%; }
-  .page-actions > * { flex: 1; }
   .table th:first-child, .table td:first-child { padding-left: 14px; }
+}
 }
 </style>

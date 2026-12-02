@@ -129,6 +129,8 @@ watch(open, async (value) => {
 .palette-layer { position: fixed; inset: 0; z-index: 80; display: flex; align-items: flex-start; justify-content: center; padding: 16vh 16px 0; background: rgba(2, 4, 6, .66); }
 .palette { width: 560px; max-width: 100%; overflow: hidden; border-color: var(--line-3); background: var(--panel-solid); box-shadow: var(--shadow-panel); }
 .palette-search { display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--text-3); }
+/* 搜索框自身没有边框，焦点只能画在整条栏上：换色 + 加粗下边线，让人看清打字会落到哪。 */
+.palette-search:focus-within { border-bottom-color: var(--cyan-line); box-shadow: inset 0 -2px 0 var(--cyan-soft); color: var(--text-2); }
 .palette-search input { flex: 1; min-width: 0; height: 50px; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 15px; letter-spacing: .02em; }
 .palette-search input::placeholder { color: var(--text-3); opacity: 1; }
 .palette-list { max-height: min(46vh, 380px); margin: 0; padding: 6px; overflow-y: auto; list-style: none; }

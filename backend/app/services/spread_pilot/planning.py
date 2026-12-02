@@ -53,6 +53,10 @@ def effective_tipoff(game: dict | None, odds_tipoff: datetime) -> datetime:
     return min(timestamp(game["starts_at"]), odds_tipoff) if game is not None else odds_tipoff
 
 
+def plan_precedes_cutoff(plan: dict, cutoff: datetime) -> bool:
+    return timestamp(plan["planned_at"]) < cutoff
+
+
 def index_odds(snapshots: list[Snapshot], now: datetime) -> list[tuple[Snapshot, list[dict]]]:
     indexed = []
     for snapshot in sorted(snapshots, key=lambda item: (item.observed, item.sha256)):
@@ -110,9 +114,16 @@ def _fits_plan(plan: dict, game: dict, record: dict) -> bool:
     odds_capture = record["sources"]["odds"]["capture_completed_at"]
     season = record["sources"]["season"]
     season_capture = season["capture_completed_at"] if season else None
-    return (timestamp(plan["planned_at"]) <= frozen and cutoff <= frozen <= cutoff + LOCK_WINDOW
+    return (plan_precedes_cutoff(plan, cutoff) and cutoff <= frozen <= cutoff + LOCK_WINDOW
             and odds_capture is not None and cutoff - QUOTE_WINDOW <= timestamp(odds_capture) <= cutoff
             and season_capture is not None and timestamp(season_capture) <= cutoff)
+
+
+def sample_status(plan: dict | None, record: dict) -> str:
+    game = planned_game(plan, record["score_game_id"], record["home"], record["away"])
+    if plan is None or game is None:
+        return "unplanned"
+    return "official" if _fits_plan(plan, game, record) else "time_conflict"
 
 
 def compare_plan(plan: dict, records: list[tuple[dict, dict | None]],
@@ -133,7 +144,7 @@ def compare_plan(plan: dict, records: list[tuple[dict, dict | None]],
             matched.add(record["event_id"])
             row.update(event_id=record["event_id"], frozen_at=record["frozen_at"],
                        frozen_starts_at=record["starts_at"], decision=record["decision"])
-            if _fits_plan(plan, game, record):
+            if sample_status(plan, record) == "official":
                 counts["frozen"] += 1
                 counts["settled"] += settlement is not None
                 row["status"] = "settled" if settlement is not None else "frozen_pending_settlement"

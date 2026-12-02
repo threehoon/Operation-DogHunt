@@ -6,23 +6,35 @@ import TeamMark from '@/components/common/TeamMark.vue'
 import { dateTime, price, signed, team } from '@/components/odds/format'
 import { settle } from '@/domain/settlement'
 import type { PredictionRecord } from '@/types/records'
+import type { SpreadPilotRecord } from '@/types/spreadPilot'
 import { MARKET_LABEL, SOURCE_LABEL, STATE_LABEL, STATE_TONE, pickText, stateOf, units } from './labels'
 
 const open = defineModel<boolean>('open', { required: true })
-const props = defineProps<{ record: PredictionRecord; demo: boolean }>()
+const props = defineProps<{
+  record?: PredictionRecord
+  demo?: boolean
+  pilot?: { record: SpreadPilotRecord; book: string; methodVersion: string; sampleLabel: string; sampleTone: string }
+}>()
 
-const settlement = computed(() => settle(props.record))
-const state = computed(() => stateOf(props.record, settlement.value))
-const away = computed(() => team(props.record.awayTeam))
-const home = computed(() => team(props.record.homeTeam))
+const frozen = computed(() => props.pilot?.record.prediction)
+const settled = computed(() => props.pilot?.record.settlement)
+const settlement = computed(() => props.record ? settle(props.record) : null)
+const state = computed(() => props.record ? stateOf(props.record, settlement.value) : 'pending')
+const away = computed(() => team(frozen.value?.away ?? props.record?.awayTeam ?? ''))
+const home = computed(() => team(frozen.value?.home ?? props.record?.homeTeam ?? ''))
 /** 正式记录在开赛前多久锁定。 */
-const lockLead = computed(() => (props.record.lockedAt ? Math.round((Date.parse(props.record.commenceTime) - Date.parse(props.record.lockedAt)) / 60000) : null))
+const lockLead = computed(() => (props.record?.lockedAt ? Math.round((Date.parse(props.record.commenceTime) - Date.parse(props.record.lockedAt)) / 60000) : null))
+const sources = computed(() => frozen.value ? [
+  { label: '赛前盘口', ref: frozen.value.sources.odds },
+  { label: '赛前赛季比分', ref: frozen.value.sources.season },
+  ...(settled.value ? [{ label: '结算比分', ref: settled.value.source }] : []),
+] : [])
 
 /** 把结算过程写成一行算式，方便逐条核对。 */
 const formula = computed(() => {
   const { record } = props
   const result = settlement.value
-  if (!result || result.margin === null || !record.final || record.line === null || record.selection === null) return ''
+  if (!record || !result || result.margin === null || !record.final || record.line === null || record.selection === null) return ''
   const { home: homeScore, away: awayScore } = record.final
   if (record.market === 'spreads') {
     const pickedHome = record.selection === record.homeTeam
@@ -36,7 +48,78 @@ const formula = computed(() => {
 </script>
 
 <template>
-  <SideDrawer v-model:open="open" :label="`预测记录 ${record.id}`">
+  <SideDrawer v-if="pilot && frozen" v-model:open="open" :label="`试点记录 ${frozen.event_id}`">
+    <template #title>
+      <p class="overline">NBA 全场让分 · {{ frozen.game_day }}（美东）</p>
+      <h2 class="record-match"><TeamMark :name="frozen.away" size="sm" />{{ away[0] }}<span>VS</span>{{ home[0] }}<TeamMark :name="frozen.home" size="sm" /></h2>
+      <p class="record-when"><time :datetime="frozen.starts_at" :title="frozen.starts_at">{{ dateTime(frozen.starts_at) }}</time> 开赛 · 北京时间</p>
+      <div class="record-tags">
+        <span class="tag" :class="pilot.sampleTone">{{ pilot.sampleLabel }}</span>
+        <span v-if="settled" class="tag">已结算</span><span v-else class="tag tag--info">待结算</span>
+      </div>
+    </template>
+
+    <section class="block">
+      <h3><span>01</span>判断</h3>
+      <p class="verdict" :class="{ muted: frozen.decision.status !== 'lean' }">
+        {{ frozen.decision.status === 'pass' ? STATE_LABEL.pass : frozen.decision.status === 'insufficient_data' ? STATE_LABEL.insufficient : frozen.decision.side === 'home' ? `倾向 ${home[0]}（主）` : frozen.decision.side === 'away' ? `倾向 ${away[0]}（客）` : '有方向' }}
+      </p>
+      <dl class="facts">
+        <div><dt>方法版本</dt><dd>{{ pilot.methodVersion }}</dd></div>
+        <div><dt>比赛编号</dt><dd class="mono source-ref">{{ frozen.event_id }}</dd></div>
+        <div><dt>预计主队净胜</dt><dd class="num">{{ frozen.estimate ? signed(frozen.estimate.home_margin) : '—' }}</dd></div>
+        <div><dt>基础方法主队净胜</dt><dd class="num">{{ frozen.estimate ? signed(frozen.estimate.base_home_margin) : '—' }}</dd></div>
+        <div v-if="frozen.decision.edge_home_points != null"><dt>预计与盘口分差（主队）</dt><dd class="num">{{ signed(frozen.decision.edge_home_points) }}</dd></div>
+      </dl>
+      <ul v-if="frozen.decision.reasons?.length" class="points pilot-reasons"><li v-for="reason in frozen.decision.reasons" :key="reason">{{ reason }}</li></ul>
+    </section>
+
+    <section class="block">
+      <h3><span>02</span>锁定盘口</h3>
+      <dl class="facts">
+        <div><dt>参考平台</dt><dd>{{ pilot.book }}</dd></div>
+        <div><dt>锁定时间</dt><dd class="num"><time :datetime="frozen.frozen_at" :title="frozen.frozen_at">{{ dateTime(frozen.frozen_at) }}</time></dd></div>
+        <template v-if="frozen.quote">
+          <div><dt>{{ away[0] }}（客）让分 / 十进制赔率</dt><dd class="num strong">{{ signed(frozen.quote.away_handicap) }} / {{ frozen.quote.away_price }}</dd></div>
+          <div><dt>{{ home[0] }}（主）让分 / 十进制赔率</dt><dd class="num strong">{{ signed(frozen.quote.home_handicap) }} / {{ frozen.quote.home_price }}</dd></div>
+          <div><dt>盘口隐含主队净胜</dt><dd class="num">{{ signed(frozen.quote.market_home_margin) }}</dd></div>
+          <div><dt>报价更新时间</dt><dd class="num"><time :datetime="frozen.quote.updated_at" :title="frozen.quote.updated_at">{{ dateTime(frozen.quote.updated_at) }}</time></dd></div>
+        </template>
+      </dl>
+      <p v-if="!frozen.quote" class="block-note">锁定时没有可用盘口。</p>
+    </section>
+
+    <section class="block">
+      <h3><span>03</span>结算</h3>
+      <template v-if="settled">
+        <p class="score"><span>{{ away[0] }}（客）</span><strong class="num">{{ settled.away_score }} : {{ settled.home_score }}</strong><span>{{ home[0] }}（主）</span></p>
+        <dl class="facts">
+          <div><dt>实际主队净胜</dt><dd class="num">{{ signed(settled.actual_home_margin) }}</dd></div>
+          <div><dt>锁定盘口赛果</dt><dd>{{ settled.market_result === 'home' ? '主队赢盘' : settled.market_result === 'away' ? '客队赢盘' : settled.market_result === 'push' ? STATE_LABEL.push : '—' }}</dd></div>
+          <div><dt>方向结果</dt><dd><span v-if="settled.result !== 'no_action'" class="tag" :class="STATE_TONE[settled.result]">{{ STATE_LABEL[settled.result] }}</span><span v-else>无模拟投入</span></dd></div>
+          <div><dt>模拟盈亏</dt><dd class="num" :class="{ pos: (settled.simulated_units ?? 0) > 0, neg: (settled.simulated_units ?? 0) < 0 }">{{ settled.simulated_units == null ? '—' : `${signed(settled.simulated_units)} 单位` }}</dd></div>
+          <div><dt>结算时间</dt><dd class="num"><time :datetime="settled.settled_at" :title="settled.settled_at">{{ dateTime(settled.settled_at) }}</time></dd></div>
+        </dl>
+      </template>
+      <p v-else class="block-note">台账尚未保存结算结果。</p>
+    </section>
+
+    <section class="block">
+      <h3><span>04</span>快照依据</h3>
+      <div v-for="source in sources" :key="source.label" class="pilot-source">
+        <h4>{{ source.label }}</h4>
+        <dl v-if="source.ref" class="facts">
+          <div class="source-ref"><dt>快照</dt><dd class="mono">{{ source.ref.snapshot }}</dd></div>
+          <div class="source-ref"><dt>SHA-256</dt><dd class="mono">{{ source.ref.sha256 }}</dd></div>
+          <div><dt>取得时间</dt><dd class="num"><time :datetime="source.ref.fetched_at" :title="source.ref.fetched_at">{{ dateTime(source.ref.fetched_at) }}</time></dd></div>
+          <div><dt>采集完成</dt><dd class="num"><time v-if="source.ref.capture_completed_at" :datetime="source.ref.capture_completed_at" :title="source.ref.capture_completed_at">{{ dateTime(source.ref.capture_completed_at) }}</time><span v-else>—</span></dd></div>
+        </dl>
+        <p v-else class="block-note">无快照。</p>
+      </div>
+    </section>
+  </SideDrawer>
+
+  <SideDrawer v-else-if="record" v-model:open="open" :label="`预测记录 ${record.id}`">
     <template #title>
       <p class="overline">预测记录 {{ record.id }} · {{ MARKET_LABEL[record.market] }}</p>
       <h2 class="record-match"><TeamMark :name="record.awayTeam" size="sm" />{{ away[0] }}<span>VS</span>{{ home[0] }}<TeamMark :name="record.homeTeam" size="sm" /></h2>
@@ -126,6 +209,9 @@ const formula = computed(() => {
 .points { display: grid; gap: 6px; margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.75; }
 .points li::marker { color: var(--cyan); }
 .points.risk li::marker { color: var(--amber); }
+.pilot-reasons { margin-top: 12px; overflow-wrap: anywhere; }
+.pilot-source + .pilot-source { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--line); }
+.source-ref { grid-column: 1 / -1; overflow-wrap: anywhere; }
 
 .score { display: flex; align-items: baseline; gap: 12px; margin: 0 0 14px; font-size: 15px; }
 .score strong { font-family: var(--font-num); font-size: 28px; font-weight: 500; letter-spacing: .03em; line-height: 1.1; }

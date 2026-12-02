@@ -3,6 +3,8 @@ import { computed } from 'vue'
 import DemoRibbon from '@/components/common/DemoRibbon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import RecordFilters from '@/components/records/RecordFilters.vue'
+import ConfidenceCalibration from '@/components/stats/ConfidenceCalibration.vue'
+import ChatUsage from '@/components/stats/ChatUsage.vue'
 import EquityChart from '@/components/stats/EquityChart.vue'
 import HitRing from '@/components/stats/HitRing.vue'
 import OutcomeBars from '@/components/stats/OutcomeBars.vue'
@@ -30,9 +32,11 @@ const weeks = computed(() => groupSummaries(records.value, record => {
 
 <template>
   <section class="page statistics-page">
-    <header class="page-head"><div><p class="overline"><b>04</b>三号工位</p><h1 class="page-title">效果统计</h1><p class="page-sub">把每一次判断放回整体，观察表现与波动。</p></div><RouterLink class="btn" :to="{ path: '/records', query }">查看对应记录 ↗</RouterLink></header>
+    <header class="page-head"><div><p class="overline"><b>04</b>三号工位</p><h1 class="page-title">效果统计</h1><p class="page-sub">把每一次判断放回整体，观察表现与波动。</p></div><RouterLink class="btn" :to="{ path: '/records', query: demoEnabled ? { ...query, demo: '1' } : {} }">{{ demoEnabled ? '查看对应记录 ↗' : '查看试点台账 ↗' }}</RouterLink></header>
+    <ConfidenceCalibration />
+      <ChatUsage />
     <DemoRibbon v-if="demoEnabled" reason="所有指标由演示记录计算，不能代表真实策略表现。" />
-    <EmptyState v-else title="暂无正式统计数据"><p>正式预测与赛果尚未接入，当前没有真实战绩可统计。</p><template #actions><button class="btn btn--primary" @click="setDemo(true)">查看演示数据</button></template></EmptyState>
+    <EmptyState v-else title="暂无试点台账战绩"><p>试点台账还没有可统计的真实战绩；页顶的命中率校准来自聊天归档，不是这份台账。</p><template #actions><button class="btn btn--primary" @click="setDemo(true)">查看演示数据</button></template></EmptyState>
     <template v-if="demoEnabled">
       <RecordFilters v-model="filters" :strategies="strategies" @reset="reset" />
       <p class="scope-note">当前 {{ records.length }} 条记录 · 时间按北京时间 · 记录来源与判断来源分别统计</p>

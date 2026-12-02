@@ -5,7 +5,7 @@
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | backend |
-| 核对日期 | 2026-12-01（模型管理路由、配置和三种模型协议）；2026-11-18（P5 嵌入、召回与聊天接入；其他范围沿用） / 2026-11-17（Asia/Shanghai；P3、P4 只核对了路由注册、配置、启动、健康检查、记忆与向量库相关部分；其余行沿用 2026-11-16 及更早的核对） |
+| 核对日期 | 2026-12-01（模型管理、三种模型协议及让分台账只读接口，基准 `a30623e` 加本次改动）。其他范围沿用历史核对。 |
 | 核对范围 | 应用骨架（`main.py`、`core/config.py`、`api/router.py`）、健康检查和模型状态路由、`schemas/`、`integrations/llm.py`、预留目录、`pyproject.toml`、`.env.example`、`Makefile`；聊天、数据源、功能块、日志各自见下级子块；本机 `backend/.env` 的实际值未核对 |
 | 实现状态 | 部分实现：FastAPI 应用、健康检查（含存储就绪检查，Milvus 为真实状态）、模型连接、聊天、盘口和后台取数、调用日志已实现；数据库迁移到 `0002`（五张记忆表）、记忆读写接口和 Milvus 连接已实现；记忆召回与自动抽取均默认关闭；正式预测保存和通用任务框架未实现 |
 | 验证程度 | 2026-11-17 本轮运行验证（P4 复核修复后，实现方运行的 `coding_check`）：302 项离线测试通过（10 项集成默认跳过），真实 Postgres 集成 6 项、真实 Milvus 集成 4 项通过；真实模型和真实外部 API 只有历史记录，本轮未调用 |
@@ -17,9 +17,12 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 - 长期记忆列表、详情和管理动作（编辑、确认、停用、忘记、恢复）；聊天召回与异步抽取各自默认关闭。写入、维护与重建见[存储子块](storage.md)；
 - 经中转站调用模型的聊天；
 - 盘口快照读取和手动更新，以及更新后在后台补取赛程、伤病、实力和效率；
+- `GET /api/v1/predictions/spread-pilot` 读取本机 SQLite 的 [全场让分台账](spread-pilot.md)，按清单合格样本汇总。路径、平台由 `Settings.spread_pilot_ledger_path`、`spread_pilot_book` 配置。
+- `GET /api/v1/predictions/calibration` 按把握档位（高/中/低 × 让分、总分）给出样本、胜负走、命中率与平均误差：读 `data/traces/*.json` 的分析卡与 `data/season/*/season.json` 的最终比分，只读、不改台账，响应带 `Cache-Control: no-store`（成功与 503 都带），读取失败 503；`counts.settled` 是样本条数、`counts.games` 是场次。实现见 [services/calibration.py](../../backend/app/services/calibration.py)。
+- `GET /api/v1/chat/usage` 返回聊天用量面板数据：读 `data/traces/*.json` 里最近 50 次完成的回答，算平均与最慢耗时、首字延迟、输入输出 token、各工具调用次数；配置了 `chat_price_*_per_million` 时折算成本（任一侧配价即按各自单价算、没配的那侧按 0；两侧都没配才是 `null`），窗口按最近 50 次已完成的回答计，断连记录不占名额，响应带 `Cache-Control: no-store`，读取失败 503。实现见 [services/chat/usage.py](../../backend/app/services/chat/usage.py)。
 - 调用日志查询。
 
-所有接口都挂在 `/api/v1` 下，接口说明在 `/api/docs`。聊天只读网站已保存的数据，不让模型自己联网。本块只写应用骨架、配置和模型连接，其余内容拆到下级子块：
+所有接口都挂在 `/api/v1` 下，接口说明在 `/api/docs`。聊天除了 `web_fact`（受限联网，只查伤病/首发/交易/赛程四类、按域名分 A/B/C 级）以外只读网站已保存的数据。本块只写应用骨架、配置和模型连接，其余内容拆到下级子块：
 
 | 子块 | 内容 |
 | --- | --- |
@@ -140,7 +143,7 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 - `/health` 只说明应用能响应，不检查外部服务或存储；存储状态看 `/health/storage`。
 - 并发限制只在单个进程内有效；盘口更新的锁和冷却也是。公网多进程部署前，需要另行设计认证和共享限流。
 - 超时后中转站可能仍已计费。代码默认 120 秒、思考强度 high。旧文档记录本机 `.env` 自 2026-11-14 起为 240 秒、medium，本轮未核对。
-- 运行环境里 `NO_PROXY` 含 `::1/128` 时，聊天会立即返回 503，要在去掉该项的终端里重启后端。在项目启动入口固定 NO_PROXY 的方案（见 [网络修正验证](../handoff/2026-11-14-网络修正验证与免费数据缺口.md)）尚未实施。
+- 运行环境里 `NO_PROXY` 含 `::1/128` 时，聊天会立即返回 503，要在去掉该项的终端里重启后端。在项目启动入口固定 NO_PROXY 的方案尚未实施。
 - [routes/README.md](../../backend/app/api/routes/README.md) 写了 health、chat、memory，没写 odds 和 logs；[tests/README.md](../../backend/tests/README.md) 仍提到 ESPN（本次未改）。
 - 数据库接入按 [数据库与向量库接入开发文档](../plans/2026-11-15-数据库与向量库接入开发文档.md) 进行，P1–P4 已完成；P5.1–P5.3 新增嵌入适配、召回和聊天灰度（默认关闭）。真实召回质量评测、记忆写入、生产部署和正式预测保存仍待完成。
 
@@ -148,7 +151,7 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 
 - 2026-11-11：Vue 与 FastAPI 骨架；接入中转模型（10 项测试）；清空复制来的 Key，改用项目专用配置，不从 Codex 或其他应用读取凭证。`get_settings` 缓存旧配置，曾需重载才生效。
 - 2026-11-11：加 `/odds` 和 `/odds/refresh`，聊天开始读取保存的盘口（19 项测试）。
-- 2026-11-13：加入 `reasoning.effort`，当时默认 xhigh，后改为 high（[交接](../handoff/2026-11-13-后端模型极高思考强度.md)）；加 `/chat/stream`。
+- 2026-11-13：加入 `reasoning.effort`，当时默认 xhigh，后改为 high；加 `/chat/stream`。
 - 2026-11-14：`httpx.InvalidURL` 不属于 `RequestError`，原来没捕获，导致流式回复已发响应头后直接断开，前端一直等到超时。修复后返回 503，并且流开始后的任何意外异常都转成 error 事件（[交接](../handoff/2026-11-14-聊天超时排查与断连修复.md)）。
 - 2026-11-15：加调用日志（`lifespan`、`TraceMiddleware`、logs 路由）；聊天加服务端分析卡。本块拆成 chat、data-sources、blocks、logs 四个子块，原来按日期追加的增量小节合并为当前状态，历史保留在各子块的“历史”一节。
 - 2026-11-16：数据库接入 P2：加 SQLAlchemy、psycopg、Alembic，`db/` 连接与会话，`/health/storage`，启动连库检查，测试隔离扩展到数据库与记忆开关。

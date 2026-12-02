@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 聊天存档：这次提问实际发给模型的全部内容（对话、系统说明、读到的资料）和模型的回答，用来复现“为什么答成这样”。
 import { computed, ref } from 'vue'
-import { analysisCards } from '@/api/chat'
+import { analysisCards } from '@/api/chatEvents'
 import AnalysisCards from '@/components/chat/AnalysisCards.vue'
 
 const props = defineProps<{ archive: Record<string, unknown> }>()

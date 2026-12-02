@@ -10,7 +10,9 @@
     "dev": "vite",
     "type-check": "vue-tsc --noEmit",
     "build": "npm run type-check && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check:components": "node scripts/check-component-imports.mjs",
+    "check:focus": "node scripts/check-focus-ring.mjs"
   },
   "dependencies": {
     "three": "^0.186.1",

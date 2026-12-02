@@ -85,6 +85,8 @@ defineExpose({
 .selection-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-selection .icon-btn { width: 26px; height: 26px; }
 textarea { display: block; width: 100%; min-height: 54px; max-height: 200px; padding: 16px 18px 6px; border: 0; outline: 0; resize: none; background: transparent; color: var(--text); font-size: 15px; line-height: 1.7; }
+/* 输入框自己不带边框，键盘焦点要单独画出来：整块的 :focus-within 只改边框颜色，太轻，看不清焦点落在哪。 */
+textarea:focus-visible { outline: 2px solid var(--cyan); outline-offset: -3px; border-radius: var(--radius); }
 textarea::placeholder { color: var(--text-3); opacity: 1; }
 textarea:disabled { cursor: not-allowed; }
 .composer-foot { display: flex; align-items: center; gap: 12px; padding: 6px 10px 10px 18px; }

@@ -2,7 +2,7 @@ import logging
 from typing import Annotated
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from app.api.routes.model_settings import effective_chat_settings
@@ -10,6 +10,7 @@ from app.core.applog import event
 from app.core.config import Settings
 from app.integrations.llm import ModelError
 from app.schemas.chat import ChatRequest, ChatResponse, ModelStatus
+from app.services.chat import usage as chat_usage
 from app.services.chat.service import chat, prepare_stream
 
 router = APIRouter(tags=["chat"])
@@ -39,6 +40,19 @@ def _rejected(error: ModelError) -> HTTPException:
 async def model_status(settings: Annotated[Settings, Depends(effective_chat_settings)]) -> ModelStatus:
     # 仅检查配置是否齐全，不请求中转站、不消耗额度，也不返回认证信息。
     return ModelStatus(configured=settings.model_configured, model=settings.model_name or None, timeout_seconds=settings.model_timeout_seconds)
+
+
+@router.get("/chat/usage")
+async def chat_usage_report(response: Response, settings: Annotated[Settings, Depends(effective_chat_settings)]) -> dict:
+    """最近若干次回答的延迟、token、工具使用与（配置了价格时的）成本；只读归档，不改任何记录。"""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return chat_usage.report(input_price=settings.chat_price_input_per_million,
+                                 output_price=settings.chat_price_output_per_million)
+    except (OSError, ValueError, TypeError, KeyError):
+        event(logger, "chat.usage", "聊天用量无法读取", level=logging.WARNING)
+        raise HTTPException(status_code=503, detail="暂时无法统计聊天用量。",
+                            headers={"Cache-Control": "no-store"}) from None
 
 
 @router.post("/chat", response_model=ChatResponse)

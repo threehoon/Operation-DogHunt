@@ -7,6 +7,7 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SPREAD_PILOT_LEDGER_PATH = BACKEND_ROOT.parent / "data" / "app" / "spread-pilot.sqlite3"
 ModelProtocol = Literal["responses", "chat_completions", "anthropic_messages"]
 
 
@@ -31,6 +32,9 @@ class Settings(BaseSettings):
     model_extra_headers: SecretStr = SecretStr("{}")
     model_timeout_seconds: int = Field(default=120, ge=5, le=300)
     model_max_output_tokens: int = Field(default=4096, ge=128, le=16384)
+
+    spread_pilot_ledger_path: Path = DEFAULT_SPREAD_PILOT_LEDGER_PATH
+    spread_pilot_book: str = Field(default="fanduel", pattern=r"^[a-z0-9_]{1,64}$")
 
     # 本机 PostgreSQL（deploy/compose.dev.yml）。密码只在 backend/.env；完整连接串只在内存里拼。
     db_host: str = "127.0.0.1"
@@ -82,6 +86,24 @@ class Settings(BaseSettings):
     memory_shutdown_wait_seconds: float = Field(default=5, ge=0, le=60)
     memory_maintenance_enabled: bool = True
     memory_maintenance_hours: int = Field(default=24, ge=1, le=8760)
+    # Agent 模式：先让模型调只读工具取数据，再带着工具结果作答。默认关闭，关闭时聊天仍是单次调用。
+    chat_agent_mode: bool = False
+    # 只读工具现在有 9 个（含联网的 web_fact），上限低于 9 时模型会在取到效率、伤病这类关键表之前
+    # 就把额度用完，然后只能按分析卡的推算作答。默认给 10：九个各取一次，再留一次「看过结果补一次」的余量。
+    chat_agent_max_tool_calls: int = Field(default=10, ge=1, le=20)
+    # 含最后作答那一轮，所以决策轮是 max_rounds - 1 次。模型常把工具分两三次要：先本地、再联网、
+    # 再补一次，只给 3 次决策轮就会在轮次上被截断（2026-12-02 带联网的真实试跑正好用完），默认 5。
+    chat_agent_max_rounds: int = Field(default=5, ge=1, le=6)
+    # 成本面板用的价格（每百万 token）。留 0 表示不折算成本：页面只显示 token，不编一个钱数。
+    chat_price_input_per_million: float = Field(default=0.0, ge=0)
+    chat_price_output_per_million: float = Field(default=0.0, ge=0)
+    # 受限联网：只查四类时效事实（伤病、首发轮换、交易签约、赛程变动），结果带来源等级。
+    # 提供方或 Key 留空时不发任何请求，工具直接回「未配置」，不会偷偷改成用模型自己的印象作答。
+    web_search_provider: Literal["", "tavily", "brave"] = ""
+    web_search_api_key: SecretStr = SecretStr("")
+    web_search_timeout_seconds: float = Field(default=12, gt=0, le=60)
+    # 一次回答最多联网 3 次：查多了既慢又容易把网页说法当依据。
+    chat_agent_max_web_calls: int = Field(default=3, ge=1, le=10)
 
     @property
     def database_url(self) -> SecretStr:

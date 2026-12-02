@@ -2,13 +2,15 @@
 
 import json
 import sqlite3
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, closing
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from .method import CUTOFF
-from .planning import build_plan, compare_plan, effective_tipoff, index_odds, planned_game
+from .planning import (build_plan, compare_plan, effective_tipoff, index_odds, plan_precedes_cutoff, planned_game,
+                       sample_status)
 from .prediction import prospective_record
 from .settlement import resolve, summarize
 from .snapshots import Snapshot, timestamp
@@ -64,8 +66,12 @@ def _connect(path: Path, *, write: bool = False, create: bool = False) -> Iterat
             yield db
 
 
+def _has_plans(db: sqlite3.Connection) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'day_plan'").fetchone() is not None
+
+
 def _load_plan(db: sqlite3.Connection, book: str, version: str, game_day: str) -> dict | None:
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'day_plan'").fetchone() is None:
+    if not _has_plans(db):
         return None
     row = db.execute("SELECT payload FROM day_plan WHERE book = ? AND version = ? AND game_day = ?",
                      (book, version, game_day)).fetchone()
@@ -89,8 +95,8 @@ def freeze(path: Path, prepared: dict, clock: Callable[[], datetime]) -> dict:
         if timestamp(prepared["cutoff_at"]) != cutoff:
             raise ValueError("freeze cutoff differs from the saved day plan; prepare again using the plan")
         record = prospective_record(prepared, clock())
-        if game is not None and timestamp(plan["planned_at"]) > timestamp(record["frozen_at"]):
-            raise ValueError("freeze clock precedes the saved day plan")
+        if plan is not None and game is not None and not plan_precedes_cutoff(plan, cutoff):
+            raise ValueError("day plan must be saved before the effective freeze window opens")
         record["planned_starts_at"] = game["starts_at"] if game is not None else None
         try:
             db.execute("INSERT INTO prediction VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (
@@ -145,11 +151,54 @@ def _records(db: sqlite3.Connection, book: str, version: str, game_day: str | No
     return [(json.loads(p), json.loads(s) if s is not None else None) for p, s in rows]
 
 
-def report(path: Path, book: str, version: str) -> dict:
+def _read_cohort(path: Path, book: str, version: str) -> tuple[dict[str, dict], list[tuple[dict, dict | None]]]:
     if not path.exists():
-        return summarize([], book, version)
+        return {}, []
     with _connect(path) as db:
-        return summarize(_records(db, book, version), book, version)
+        db.execute("BEGIN")
+        rows = _records(db, book, version)
+        plans = {}
+        if _has_plans(db):
+            result = db.execute("SELECT game_day, payload FROM day_plan WHERE book = ? AND version = ? ORDER BY game_day DESC",
+                                (book, version))
+            plans = {day: json.loads(payload) for day, payload in result}
+    return plans, rows
+
+
+def _official_rows(plans: dict[str, dict], rows: list[tuple[dict, dict | None]]) -> list[tuple[dict, dict | None]]:
+    return [(record, settlement) for record, settlement in rows
+            if sample_status(plans.get(record["game_day"]), record) == "official"]
+
+
+def report(path: Path, book: str, version: str) -> dict:
+    plans, rows = _read_cohort(path, book, version)
+    return summarize(_official_rows(plans, rows), book, version)
+
+
+def dashboard(path: Path, book: str, version: str) -> dict:
+    plans, rows = _read_cohort(path, book, version)
+    now = datetime.now(timezone.utc)
+    by_day = defaultdict(list)
+    for record, settlement in rows:
+        by_day[record["game_day"]].append((record, settlement))
+    days = []
+    planned = 0
+    for day, plan in plans.items():
+        verdict = compare_plan(plan, by_day[day], [], now)
+        days.append({"game_day": day, "counts": verdict["counts"], "games": verdict["games"]})
+        planned += verdict["counts"]["planned"]
+    records = []
+    official = []
+    for record, settlement in sorted(rows, key=lambda row: timestamp(row[0]["starts_at"]), reverse=True):
+        status = sample_status(plans.get(record["game_day"]), record)
+        if status == "official":
+            official.append((record, settlement))
+        records.append({"sample_status": status, "prediction": record, "settlement": settlement})
+    frozen = len(official)
+    return {"book": book, "method_version": version, "records": records, "days": days,
+            "summary": summarize(official, book, version),
+            "freeze_coverage": {"planned": planned, "frozen": frozen,
+                                "rate": round(frozen / planned, 4) if planned else None}}
 
 
 def plan_day(path: Path, snapshot: Snapshot, day: date, book: str, version: str,

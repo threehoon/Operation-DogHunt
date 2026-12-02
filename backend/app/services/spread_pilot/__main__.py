@@ -7,14 +7,13 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from app.integrations.odds import PROJECT_ROOT
+from app.core.config import DEFAULT_SPREAD_PILOT_LEDGER_PATH
 
 from . import ledger
+from .backtest import default_quotes, default_season, evaluate, render, season_games_from, snapshot_quotes
 from .method import VERSION
 from .prediction import prepare
 from .snapshots import eastern_day, find_event, list_events, load_snapshot, timestamp
-
-DEFAULT_LEDGER = PROJECT_ROOT / "data" / "app" / "spread-pilot.sqlite3"
 
 
 def _now() -> datetime:
@@ -23,10 +22,15 @@ def _now() -> datetime:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Offline NBA full-game spread pilot; no external calls")
-    parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER, help="local SQLite ledger path")
+    parser.add_argument("--ledger", type=Path, default=DEFAULT_SPREAD_PILOT_LEDGER_PATH, help="local SQLite ledger path")
     sub = parser.add_subparsers(dest="command", required=True)
     events = sub.add_parser("events", help="list events in a saved odds file")
     events.add_argument("--odds", required=True, type=Path)
+    backtest = sub.add_parser("backtest", help="offline score and market backtest of the method; no external calls")
+    backtest.add_argument("--season", type=Path, help="season.json, snapshot folder or data root (default: latest saved)")
+    backtest.add_argument("--odds", action="append", type=Path, default=[], help="saved odds snapshot.json; repeat as needed (default: all saved)")
+    backtest.add_argument("--no-market", action="store_true", help="skip the market comparison even when odds files are saved")
+    backtest.add_argument("--json", action="store_true", help="print the raw report instead of a readable summary")
     for command, help_text in (
         ("preview", "read-only as-of estimate, including diagnostic use of old snapshots"),
         ("freeze", "enroll a game and lock its pregame analysis in the official ledger"),
@@ -59,6 +63,12 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.command == "backtest":
+            games = season_games_from(args.season) if args.season else (default_season() or {}).get("games", [])
+            quotes = [] if args.no_market else (snapshot_quotes(args.odds) if args.odds else default_quotes())
+            report = evaluate(games, quotes)
+            print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) if args.json else render(report))
+            return 0
         if args.command == "events":
             odds = load_snapshot(args.odds)
             result = {"source": odds.reference(), "events": list_events(odds)}

@@ -6,13 +6,14 @@ import sqlite3
 import tempfile
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from app.integrations.odds import odds_tool
 from app.services.spread_pilot import ledger
 from app.services.spread_pilot.__main__ import main
+from app.services.spread_pilot.backtest import evaluate, render, season_games_from
 from app.services.spread_pilot.method import VERSION, assess, estimate
 from app.services.spread_pilot.prediction import prepare, prospective_record
 from app.services.spread_pilot.settlement import resolve, summarize
@@ -314,6 +315,8 @@ class SpreadTests(unittest.TestCase):
                          (0, "preview_not_enrolled", ["no_season_snapshot"]))
         self.assertFalse(self.db.exists())
         self.assertEqual(self.cli("freeze", *flags, *source, *scores, now=AFTER)[0], 2)
+        self.plan_source()
+        self.assertEqual(self.cli("plan", *self.plan_flags(), "--season", str(self.root / "plan-source.json"), now=CAPTURE)[0], 0)
         self.assertEqual(self.cli("freeze", *flags, *source, *scores)[0], 0)
         self.assertEqual(self.cli("show", *flags)[1]["prediction"]["decision"]["side"], "home")
         self.score((105, 100))
@@ -446,6 +449,12 @@ class SpreadTests(unittest.TestCase):
         self.assertEqual(result["unplanned_frozen"][0]["score_game_id"], 999)
         self.assertEqual(result["counts"]["missed_freeze"], 1)
         self.assertEqual(result["freeze_coverage_of_planned"], 0)
+        ledger.settle(self.db, BOOK, VERSION, "nba-event", self.score((105, 100)), lambda: AFTER)
+        report = ledger.report(self.db, BOOK, VERSION)
+        self.assertEqual(report["counts"]["locked"], 0)
+        self.assertEqual(report["paired_mae"]["games"], 0)
+        self.assertIsNone(report["direction"]["win_rate_excluding_pushes"])
+        self.assertIsNotNone(ledger.show(self.db, BOOK, VERSION, "nba-event")["settlement"])
         self.assertIn("no saved plan", self.cli("reconcile", *flags, "--version", "another-version")[2])
 
     def test_cli_anchors_capture_and_freeze_to_the_earlier_tipoff(self):
@@ -496,7 +505,87 @@ class SpreadTests(unittest.TestCase):
         self.assertEqual(verdict["counts"]["frozen_time_conflict"], 1)
         self.assertEqual(verdict["freeze_coverage_of_planned"], 0)
         self.assertEqual(ledger.show(self.db, BOOK, VERSION, "nba-event")["prediction"], old_record)
-        self.assertEqual(ledger.report(self.db, BOOK, VERSION)["counts"]["locked"], 1)
+        self.assertEqual(ledger.report(self.db, BOOK, VERSION)["counts"]["locked"], 0)
+
+    def test_freeze_rejects_plan_saved_at_or_after_effective_cutoff(self):
+        self.snapshot(odds(), "odds.json")
+        self.snapshot(season(), "season.json")
+        args = ["--event", "nba-event", "--book", BOOK, "--odds", str(self.root / "odds.json"),
+                "--season", str(self.root / "season.json")]
+        for delay in (0, 5):
+            with self.subTest(delay=delay):
+                self.db = self.root / f"late-plan-{delay}.sqlite3"
+                plan_at = CUTOFF + timedelta(minutes=delay)
+                schedule = [{**game(), "status": (TIP + timedelta(minutes=30)).isoformat()}]
+                self.plan_source(schedule, at=plan_at)
+                self.assertEqual(self.cli("plan", *self.plan_flags(), "--season", str(self.root / "plan-source.json"), now=plan_at)[0], 0)
+                code, _, error = self.cli("freeze", *args, now=CUTOFF + timedelta(minutes=6))
+                self.assertEqual(code, 2)
+                self.assertIn("saved before the effective freeze window", error)
+                self.assertEqual(ledger.dashboard(self.db, BOOK, VERSION)["records"], [])
+
+    def test_legacy_freeze_with_late_plan_remains_diagnostic(self):
+        prepared = self.prepared()
+        scheduled_tip = TIP + timedelta(minutes=30)
+        plan_at = CUTOFF + timedelta(minutes=5)
+        source = self.plan_source([{**game(), "status": scheduled_tip.isoformat()}], at=plan_at)
+        ledger.plan_day(self.db, source, datetime.fromisoformat(DAY).date(), BOOK, VERSION, lambda: plan_at)
+        old_record = prospective_record(prepared, CUTOFF + timedelta(minutes=6))
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO prediction VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (BOOK, VERSION, "nba-event", DAY, HOME, AWAY, 999, json.dumps(old_record)))
+        ledger.settle(self.db, BOOK, VERSION, "nba-event", self.score((105, 100)), lambda: AFTER)
+        before = self.db.read_bytes()
+        dashboard = ledger.dashboard(self.db, BOOK, VERSION)
+        self.assertEqual(dashboard["records"][0]["sample_status"], "time_conflict")
+        self.assertEqual(dashboard["records"][0]["settlement"]["simulated_units"], 0.91)
+        self.assertEqual(dashboard["freeze_coverage"], {"planned": 1, "frozen": 0, "rate": 0})
+        self.assertEqual(ledger.report(self.db, BOOK, VERSION)["counts"]["locked"], 0)
+        code, reconciled, error = self.cli("reconcile", *self.plan_flags(), now=AFTER)
+        self.assertEqual((code, error), (0, ""))
+        assert reconciled is not None
+        self.assertEqual(reconciled["games"][0]["status"], "frozen_time_conflict")
+        self.assertEqual(self.db.read_bytes(), before)
+
+    def test_read_only_web_view_matches_report_and_preserves_locked_quote(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.api.router import api_router
+        from app.core.config import Settings, get_settings
+
+        app = FastAPI()
+        app.include_router(api_router, prefix="/api/v1")
+        settings = Settings(_env_file=None, spread_pilot_ledger_path=self.db, spread_pilot_book=BOOK)  # type: ignore[call-arg]
+        app.dependency_overrides[get_settings] = lambda: settings
+        url = "/api/v1/predictions/spread-pilot"
+        with TestClient(app) as client:
+            response = client.get(url)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["freeze_coverage"], {"planned": 0, "frozen": 0, "rate": None})
+            self.assertFalse(self.db.exists())
+            self.plan_source([{**game(), "status": TIP.isoformat()},
+                              {**game(998, home="Atlanta Hawks"), "status": (TIP + timedelta(hours=2)).isoformat()}])
+            self.assertEqual(self.cli("plan", *self.plan_flags(), "--season", str(self.root / "plan-source.json"), now=CAPTURE)[0], 0)
+            self.lock()
+            self.snapshot(odds(home_handicap=-12), "odds.json")
+            ledger.settle(self.db, BOOK, VERSION, "nba-event", self.score((105, 100)), lambda: AFTER)
+            before = self.db.read_bytes()
+
+            response = client.get(url)
+            self.assertEqual(response.status_code, 200)
+            payload = response.json()
+            self.assertEqual(payload["freeze_coverage"], {"planned": 2, "frozen": 1, "rate": 0.5})
+            self.assertEqual(payload["summary"], ledger.report(self.db, BOOK, VERSION))
+            self.assertEqual(payload["summary"]["direction"]["lean_coverage_of_locked"], 1)
+            record, = payload["records"]
+            self.assertEqual(record["sample_status"], "official")
+            self.assertEqual(record["prediction"]["quote"]["home_handicap"], -3.5)
+            self.assertEqual(record["settlement"]["simulated_units"], 0.91)
+            self.assertEqual([row["status"] for row in payload["days"][0]["games"]], ["settled", "missed_freeze"])
+            self.assertEqual(client.get(url).json(), payload)
+            self.assertEqual(client.post(url, json={}).status_code, 405)
+            self.assertEqual(self.db.read_bytes(), before)
 
     def test_reconciliation_uses_the_clock_before_reading_concurrent_freeze(self):
         source = self.plan_source()
@@ -522,6 +611,66 @@ class SpreadTests(unittest.TestCase):
         self.assertEqual(result["games"][0]["status"], "awaiting_freeze")
         fresh = ledger.reconcile_day(self.db, day, BOOK, VERSION, [], lambda: now)
         self.assertEqual(fresh["games"][0]["status"], "frozen_pending_settlement")
+
+
+class TestBacktest(unittest.TestCase):
+    def season_rows(self):
+        return history() + [game(999, "2026-11-20", scores=(110, 100))]
+
+    def quote(self, margin=2.0, home=HOME, away=AWAY):
+        return {"home": home, "away": away, "day": date(2026, 11, 20), "market_home_margin": margin}
+
+    def test_evaluate_reports_model_naive_and_skips(self):
+        report = evaluate(self.season_rows())
+        self.assertEqual(report["method"], VERSION)
+        self.assertEqual(report["settled_games"], 31)
+        self.assertGreaterEqual(report["model"]["games"], 1)
+        self.assertIsNotNone(report["model"]["mae"])
+        self.assertIsNotNone(report["naive"]["mae"])
+        self.assertTrue(report["skipped"])
+
+    def test_evaluate_without_quotes_has_no_market(self):
+        self.assertIsNone(evaluate(self.season_rows())["market"])
+
+    def test_market_thresholds_keep_sample_size(self):
+        market = evaluate(self.season_rows(), [self.quote()])["market"]
+        self.assertEqual(market["games"], 1)
+        self.assertIsNotNone(market["market_mae"])
+        self.assertEqual(len(market["thresholds"]), 3)
+        for item in market["thresholds"]:
+            self.assertLessEqual(item["wins"], item["bets"])
+            self.assertEqual(item["hit_rate"] is None, item["bets"] == 0)
+
+    def test_unmatched_quote_reports_zero_games(self):
+        quote = self.quote(home="Utah Jazz", away="Sacramento Kings")
+        self.assertEqual(evaluate(self.season_rows(), [quote])["market"], {"games": 0})
+
+    def test_render_states_small_sample_caveat(self):
+        text = render(evaluate(self.season_rows(), [self.quote()]))
+        self.assertIn("MAE", text)
+        self.assertIn("样本少于 100 场", text)
+
+    def test_season_games_from_accepts_file_and_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = json.dumps({"games": self.season_rows()})
+            folder = Path(tmp) / "20261201T000000Z-x"
+            folder.mkdir()
+            (folder / "season.json").write_text(payload, encoding="utf-8")
+            (Path(tmp) / "season.json").write_text(payload, encoding="utf-8")
+            self.assertEqual(len(season_games_from(Path(tmp))), 31)
+            self.assertEqual(len(season_games_from(folder)), 31)
+            with self.assertRaises(ValueError):
+                season_games_from(Path(tmp) / "missing.json")
+
+    def test_cli_backtest_prints_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "season.json"
+            path.write_text(json.dumps({"games": self.season_rows()}), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = main(["backtest", "--season", str(path), "--no-market", "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out.getvalue())["settled_games"], 31)
 
 
 if __name__ == "__main__":

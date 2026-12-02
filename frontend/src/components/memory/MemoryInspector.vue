@@ -98,7 +98,7 @@ watch(() => props.child.id, () => {
 .inspector-body { margin: 16px 0 0; font-size: 15px; line-height: 1.85; }
 .editor { margin-top: 16px; }
 .editor textarea { display: block; width: 100%; padding: 12px 14px; border: 1px solid var(--cyan-line); border-radius: var(--radius); outline: 0; resize: vertical; background: var(--well); color: var(--text); font-size: 15px; line-height: 1.8; }
-.editor textarea:focus { border-color: var(--cyan); }
+.editor textarea:focus-visible { border-color: var(--cyan); outline: 2px solid var(--cyan); outline-offset: -3px; }
 .editor-actions { display: flex; gap: 8px; margin-top: 8px; }
 
 .recall { display: flex; align-items: center; gap: 10px; margin: 16px 0 0; padding: 9px 12px; border: 1px solid rgba(116, 197, 158, .24); border-radius: var(--radius); background: var(--green-soft); font-size: 13px; color: #b3dfc9; }

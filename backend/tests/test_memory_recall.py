@@ -15,6 +15,7 @@ from app.integrations.embeddings import EmbeddingUnavailable
 from app.integrations.vectorstore import ChildVector, FakeVectorStore, ParentVector, VectorStoreError
 from app.models.memory import utcnow
 from app.repositories import memory as repo
+from app.services.memory.actions import change_child
 from app.services.memory.recall import recall_memory
 from test_memory_store import temp_database
 
@@ -79,6 +80,17 @@ class MemoryRecallTests(unittest.IsolatedAsyncioTestCase):
         self.note("低于阈值", score=.1)
         result = await recall_memory(self.settings, "问题", "game-1")
         self.assertEqual([note.id for note in result.notes], [wanted, shared])
+
+    async def test_candidate_is_not_recalled_until_it_is_confirmed(self):
+        candidate = self.note("候选经验：背靠背第二节总分偏低", status="candidate")
+        found = [note.id for note in (await recall_memory(self.settings, "问题")).notes]
+        self.assertNotIn(candidate, found)
+        change_child(candidate, "confirm")
+        with session_scope() as session:
+            row = repo.get_child(session, candidate)
+            self.assertEqual((row.status, row.kind), ("active", "explicit"))
+        found = [note.id for note in (await recall_memory(self.settings, "问题")).notes]
+        self.assertIn(candidate, found)
 
     async def test_parent_modes_use_only_indexed_parents_and_fallback_when_stale(self):
         newest = self.note("更新的非首选", parent="output_pref")

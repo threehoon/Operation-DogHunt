@@ -1,4 +1,4 @@
-.PHONY: help setup setup-memory frontend backend build storage-up storage-down storage-ps storage-logs storage-check db-migrate db-current memory-init memory-seed
+.PHONY: help setup setup-memory frontend backend build backtest storage-up storage-down storage-ps storage-logs storage-check db-migrate db-current memory-init memory-seed
 
 # 本机开发存储：密码从 backend/.env 读，项目名 doghunt-dev；用法见 deploy/README.md
 STORAGE_COMPOSE = docker compose --env-file backend/.env -f deploy/compose.dev.yml
@@ -8,6 +8,7 @@ help:
 	@echo "make backend        启动 FastAPI：127.0.0.1:8000"
 	@echo "make frontend       启动 Vue：127.0.0.1:5173"
 	@echo "make build          检查 TypeScript 并构建前端"
+	@echo "make backtest       离线回测 spread 方法（本地比分/盘口，不调模型）"
 	@echo "make storage-up     启动本机 PostgreSQL + Milvus（Docker）"
 	@echo "make storage-down   停止存储容器，保留数据卷"
 	@echo "make storage-ps     查看存储容器状态"
@@ -34,6 +35,9 @@ backend:
 
 build:
 	npm --prefix frontend run build
+
+backtest:
+	cd backend && uv run --locked python -m app.services.spread_pilot backtest
 
 storage-up:
 	$(STORAGE_COMPOSE) up -d
