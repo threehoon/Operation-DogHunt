@@ -5,11 +5,12 @@ import { streamChat } from '@/api/chat'
 import { traceOf } from '@/api/client'
 import ChatComposer from '@/components/chat/ChatComposer.vue'
 import ChatContext from '@/components/chat/ChatContext.vue'
-import ChatTurn from '@/components/chat/ChatTurn.vue'
 import ChatWaiting from '@/components/chat/ChatWaiting.vue'
+import ChatTurn from '@/components/chat/ChatTurn.vue'
 import ChatWelcome from '@/components/chat/ChatWelcome.vue'
-import { MAX_QUESTIONS, SELECTION_MARK, type Turn } from '@/components/chat/types'
+import { MAX_QUESTIONS, SELECTION_MARK, type ToolRun, type Turn } from '@/components/chat/types'
 import type { AnalysisCard } from '@/types/api'
+import { useTypewriter } from '@/composables/useTypewriter'
 import SideDrawer from '@/components/common/SideDrawer.vue'
 import TraceLink from '@/components/logs/TraceLink.vue'
 import { demoTranscript } from '@/demo/transcript'
@@ -28,21 +29,39 @@ watch(error, (value) => { if (!value) errorTrace.value = null })
 /** 正在等待回答的那个问题，以及发出的时刻。 */
 const pending = ref<Turn | null>(null)
 const startedAt = ref(0)
-/** 正在逐段收到的回答；完整完成前不进入聊天记录，失败时丢弃。 */
-const partial = ref('')
+/** 正在逐段收到的回答；收到的文字按帧显示出来（上游常整段一次到达），完整完成前不进入聊天记录，失败时丢弃。 */
+const { text: partial, push: pushText, flush: flushText, reset: resetText } = useTypewriter(() => {
+  void followEnd()
+})
 /** 服务端在文字之前发来的分析卡；和 partial 一样，完整完成后才跟回答一起进入聊天记录。 */
 const liveCards = ref<AnalysisCard[]>([])
+/** 这一轮实时收到的工具调用：先按开始顺序排，结束时补上耗时与成败。 */
+const liveTools = ref<ToolRun[]>([])
 /** 当前显示的是示例对话（没有调用模型），不能接着提问。 */
 const sample = ref(false)
 const contextOpen = ref(false)
 const scroller = ref<HTMLElement | null>(null)
 const composer = ref<InstanceType<typeof ChatComposer> | null>(null)
+/** 本次对话的编号：同一次对话里追问沿用后端钉住的那份快照，换对话就换编号，服务端重新取数。 */
+const sessionId = ref<string | null>(null)
+
+function newSessionId(): string {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
 
 // 从示例转到真实选场时恢复提问，虚构问答不能进入真实请求的历史。
+// 取消选场也要换会话：那一轮的快照按球队裁剪过，不能接着钉住，服务端也会作废旧会话。
 watch(oddsSelection, (selection) => {
-  if (!selection || !sample.value) return
+  if (!selection) {
+    sessionId.value = null
+    return
+  }
+  if (!sample.value) return
   turns.value = []
   sample.value = false
+  sessionId.value = null
   error.value = ''
 })
 
@@ -51,7 +70,7 @@ const blockedReason = computed(() => {
   if (sample.value) return '这是示例对话，不能接着提问；点“新对话”后再开始。'
   if (model.checking) return '正在读取模型配置…'
   if (health.status === 'offline') return '后端未连接，暂时不能提问。'
-  return '模型尚未配置，暂时不能提问；在后端填好模型配置后点“检查配置”。'
+  return '模型尚未配置。请在设置页添加并启用模型，或配置后台默认模型，再点“检查配置”。'
 })
 const modelTag = computed(() => {
   if (model.checking) return { tone: '', text: '读取模型配置…' }
@@ -73,6 +92,18 @@ async function followEnd(): Promise<void> {
   box.scrollTop = box.scrollHeight
 }
 
+/** 工具事件合并进列表：同一个工具可能被调用多次，按到达顺序追加，结束时回填那一条。 */
+function mergeTool(list: ToolRun[], run: ToolRun): ToolRun[] {
+  const rest = list.slice()
+  const paired = (item: ToolRun) => item.name === run.name &&
+    (run.index === null || run.index === undefined ? item.index === null || item.index === undefined : item.index === run.index)
+  const running = rest.findIndex((item) => paired(item) && item.ok === undefined)
+  if (run.ok === undefined) rest.push({ name: run.name, index: run.index ?? null, ok: undefined, ms: null })
+  else if (running >= 0) rest[running] = { ...rest[running], ok: run.ok, ms: run.ms ?? null, error: run.error ?? null }
+  else rest.push({ name: run.name, index: run.index ?? null, ok: run.ok, ms: run.ms ?? null, error: run.error ?? null })
+  return rest
+}
+
 async function send(): Promise<void> {
   const question = input.value.trim()
   if (!question || loading.value || !ready.value || !model.status) return
@@ -89,19 +120,40 @@ async function send(): Promise<void> {
   error.value = ''
   pending.value = userTurn
   startedAt.value = Date.now()
-  partial.value = ''
+  resetText()
   liveCards.value = []
+  liveTools.value = []
   await scrollToEnd()
   try {
     const history = [...turns.value, userTurn].map(({ role, content }) => ({ role, content }))
-    const result = await streamChat(history, model.status.timeout_seconds, selection ? { event_id: selection.event_id, bookmaker_key: selection.bookmaker_key } : null, (text) => {
-      partial.value += text
-      void followEnd()
-    }, (cards) => {
-      liveCards.value = cards
-      void followEnd()
+    sessionId.value ??= newSessionId()
+    const result = await streamChat(history, model.status.timeout_seconds, selection ? { event_id: selection.event_id, bookmaker_key: selection.bookmaker_key } : null, {
+      onText: (text) => { pushText(text) },
+      onAnalysis: (cards) => {
+        liveCards.value = cards
+        void followEnd()
+      },
+      onTool: (run) => {
+        liveTools.value = mergeTool(liveTools.value, run)
+        void followEnd()
+      },
+    }, sessionId.value)
+    // 回答已经完整到达：剩下的逐字动画一次补齐，再用最终记录替换，界面上的字不会跳。
+    flushText()
+    turns.value.push(userTurn, {
+      role: 'assistant',
+      content: result.reply,
+      analysis: liveCards.value.length ? liveCards.value : undefined,
+      meta: {
+        model: result.model,
+        seconds: (Date.now() - startedAt.value) / 1000,
+        usage: result.usage ?? null,
+        tools: liveTools.value,
+        rounds: result.rounds ?? null,
+        firstTokenMs: result.first_token_ms ?? null,
+        elapsedMs: result.elapsed_ms ?? null,
+      },
     })
-    turns.value.push(userTurn, { role: 'assistant', content: result.reply, analysis: liveCards.value.length ? liveCards.value : undefined, meta: { model: result.model, seconds: (Date.now() - startedAt.value) / 1000, usage: result.usage ?? null } })
   } catch (cause) {
     // 失败时把问题放回输入框，由用户决定是否重发；不自动重试。
     if (!input.value) input.value = question
@@ -110,8 +162,9 @@ async function send(): Promise<void> {
   } finally {
     loading.value = false
     pending.value = null
-    partial.value = ''
+    resetText()
     liveCards.value = []
+    liveTools.value = []
     await scrollToEnd()
   }
 }
@@ -121,6 +174,7 @@ function newChat(): void {
   turns.value = []
   sample.value = false
   oddsSelection.value = null
+  sessionId.value = null
   input.value = ''
   error.value = ''
 }
@@ -172,8 +226,8 @@ onActivated(consumeSampleRequest)
           <ChatTurn v-for="(turn, index) in turns" :key="index" :turn="turn" />
           <template v-if="loading && pending">
             <ChatTurn :turn="pending" />
-            <ChatTurn v-if="partial || liveCards.length" :turn="{ role: 'assistant', content: partial, analysis: liveCards }" streaming />
-            <ChatWaiting v-if="!partial" :elapsed-ms="Math.max(0, now - startedAt)" :timeout-seconds="model.status?.timeout_seconds ?? 0" />
+            <ChatTurn v-if="partial || liveCards.length || liveTools.length" :turn="{ role: 'assistant', content: partial, analysis: liveCards }" :tools="liveTools" streaming />
+            <ChatWaiting v-if="!partial && !liveTools.length" :elapsed-ms="Math.max(0, now - startedAt)" :timeout-seconds="model.status?.timeout_seconds ?? 0" />
           </template>
         </div>
       </div>

@@ -30,6 +30,7 @@
 | [local_keys.py](../../backend/app/integrations/local_keys.py) | `read_key` | 读 Key：环境变量优先，其次根目录 `.env.local` |
 | [balldontlie.py](../../backend/app/integrations/balldontlie.py) | `fetch_games`、`fetch_season_games`、`_wait_turn`、`ScheduleError` | 赛程和比分接口，含限速 |
 | [dunkapi.py](../../backend/app/integrations/dunkapi.py) | `CREDITS`、`MONTHLY_BUDGET`、`DunkError` | DunkAPI 调用和本地额度账本 |
+| [websearch.py](../../backend/app/integrations/websearch.py) | `search`、`grade`、`GRADE_A`、`GRADE_B`、`BLOCKED`、`WebSearchError` | 受限联网：调 Tavily 或 Brave 检索四类时效事实，按域名给 A/B/C 级并丢弃赔率、社交、论坛、视频来源；未配置提供方或 Key 时抛错不发请求 |
 | [schedule.py](../../backend/app/services/odds/schedule.py) | `refresh_schedule`、`load_schedule`、`rest_context` | 赛程、比分和休息天数 |
 | [team_form.py](../../backend/app/services/odds/team_form.py) | `team_summary`、`form_context` | 近 30 天战绩 |
 | [injuries.py](../../backend/app/services/odds/injuries.py) | `refresh_injuries`、`injury_context`、`new_since` | 伤病名单和“赛后新增” |
@@ -99,7 +100,7 @@
 
 **整季实力**（`season.py`）
 - 赛季从 8 月算起；只用常规赛。同一份数据至少隔 6 小时才更新。
-- 第一次取整季；之后从最后一个有比分日期的前 3 天取到今天，增量更新。目录名精确到微秒。记录含 season、season_type、through、games。
+- 第一次取整季；之后从最后一个有比分日期的前 3 天取到今天，增量更新。目录名精确到微秒。记录含 season、season_type、through、games。2026-12-01 仅核对整季快照：新增 `capture_completed_at`（全部比分请求返回后的时间），原 `fetched_at` 继续表示请求开始时间并用于刷新限频；[让分试点](spread-pilot.md)用完成时间核对赛前资料。
 - `ratings`：已结束比赛少于 30 场时返回 None。
   - 用 SRS 式迭代（最多 500 轮，每轮走半步）；home_edge 为主队平均净胜分。
   - 每队输出 games、wins、losses、avg_margin、rating、schedule_strength、rank、last_5。
@@ -153,6 +154,6 @@
 
 - 2026-11-13：接入 BALLDONTLIE 免费赛程。改用 `dates[]` 而不用日期范围，是因为日期范围会把远期比赛一起拉回来（288 场、3 页）。
 - 2026-11-14：加近期战绩和 ESPN 伤病（[交接](../handoff/2026-11-14-近期战绩与ESPN伤病接入.md)）；PR #6 审核（[交接](../handoff/2026-11-14-PR6审核与合并准备.md)）。
-- 2026-11-14：加整季实力分和 DunkAPI 球队效率（[交接](../handoff/2026-11-14-整季实力分与DunkAPI球队效率.md)）。没用 ESPN 批量统计（Disney 条款问题，暂停），也没用 SportsDataverse。
+- 2026-11-14：加整季实力分和 DunkAPI 球队效率。没用 ESPN 批量统计（Disney 条款问题，暂停），也没用 SportsDataverse。
 - 2026-11-14：伤病来源换成 DunkAPI（[交接](../handoff/2026-11-14-伤病来源换成DunkAPI.md)），原因是 I-007 和 ESPN 条款未核实；`espn.py` 随后删除。
 - 旧文档的目录时间格式与当前代码不符：伤病、整季、球队效率目录精确到微秒；只有赛程精确到秒且用真实当前时间。

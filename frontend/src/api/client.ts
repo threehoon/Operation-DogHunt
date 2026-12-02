@@ -22,11 +22,11 @@ export async function getJson(path: string): Promise<unknown> {
   return requestJson(path)
 }
 
-export async function postJson(path: string, body: unknown, timeoutMs: number): Promise<unknown> {
-  return requestJson(path, { method: 'POST', body: JSON.stringify(body) }, timeoutMs)
+export async function postJson(path: string, body: unknown, timeoutMs: number, timeoutMessage?: string): Promise<unknown> {
+  return requestJson(path, { method: 'POST', body: JSON.stringify(body) }, timeoutMs, timeoutMessage)
 }
 
-async function requestJson(path: string, options: RequestInit = {}, timeoutMs = 5000): Promise<unknown> {
+async function requestJson(path: string, options: RequestInit = {}, timeoutMs = 5000, timeoutMessage?: string): Promise<unknown> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
 
@@ -49,7 +49,7 @@ async function requestJson(path: string, options: RequestInit = {}, timeoutMs = 
     return await response.json()
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error(options.method === 'POST' ? '等待回答超时，未自动重试。中转站可能已经计费，请稍后手动重试。' : '连接后端超时，请确认后端正在运行。')
+      throw new Error(timeoutMessage ?? (options.method === 'POST' ? '等待回答超时，未自动重试。中转站可能已经计费，请稍后手动重试。' : '连接后端超时，请确认后端正在运行。'))
     }
     if (error instanceof TypeError) {
       throw new Error('无法连接后端，请确认后端正在运行。')

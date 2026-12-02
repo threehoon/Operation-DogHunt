@@ -27,6 +27,8 @@ RECORDS_DIR = "records"  # CHANGELOG.md、issues.md
 EVAL_DIR = "eval"  # eval_cases.md、snapshots/
 # 拼装顺序固定；每个模块在 active 里恰好一个版本。
 MODULES = ("role", "sources", "odds", "method", "output")
+# 可选附加块：不进静态提示词，只在使用该能力的请求里追加（目前只有 Agent 模式的工具规则）。
+ADDONS = ("agent",)
 _FILE = re.compile(r"^chat_([a-z]+)_v(\d+)\.md$")
 
 
@@ -47,7 +49,12 @@ def _sha256(text: str) -> str:
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ChatPromptError(f"{path.name}：不是 UTF-8 文本，文件可能已经损坏") from exc
+    except IsADirectoryError as exc:
+        raise ChatPromptError(f"{path.name}：这里应该是提示词文件，现在是个目录") from exc
 
 
 def version_path(directory: Path, stem: str) -> Path:
@@ -82,9 +89,92 @@ def _check_active(active: list) -> list[str]:
     return []
 
 
+def _check_addons(addons: dict, files: dict) -> list[str]:
+    """附加块必须登记，并且版本名和块名对得上。"""
+    problems = [f"{LOCK_NAME} 缺少附加块 {name}，请运行 $chat-prompt-maintenance" for name in ADDONS if name not in addons]
+    for name, version in addons.items():
+        if name not in ADDONS:
+            problems.append(f"addons 里的 {name} 不是可选附加块（只有 {'、'.join(ADDONS)}）")
+        elif not isinstance(version, str) or version not in files:
+            problems.append(f"addons.{name} 指向的 {version} 没有登记在 files 中")
+        elif _FILE.match(f"{version}.md").group(1) != name:
+            problems.append(f"addons.{name} 必须是 chat_{name}_v{{数字}} 版本，当前是 {version}")
+    return problems
+
+
 def assemble(directory: Path, versions: list[str]) -> str:
     parts = [_read(version_path(directory, v)).strip() for v in versions]
     return "\n\n".join(parts) + "\n"
+
+
+def _check_layout(directory: Path) -> list[str]:
+    """版本文件必须放在 modules/{模块}/ 下，文件名必须是 chat_{模块}_v{数字}.md。"""
+    problems = []
+    modules_dir = directory / MODULES_DIR
+    for stray in sorted(p.name for p in modules_dir.glob("*/*.md") if p.name.startswith("chat_") and not _FILE.match(p.name)):
+        problems.append(f"{stray}：文件名应为 chat_{{模块}}_v{{数字}}.md")
+    for loose in sorted(p.name for p in directory.glob("chat_*.md")):
+        problems.append(f"{loose}：版本文件应放在 {MODULES_DIR}/{{模块}}/ 下，不能放在根目录")
+    return problems
+
+
+def _check_file(stem: str, path: Path, registered: dict) -> list[str]:
+    """单个版本文件的首行、归属和登记状态。"""
+    problems = []
+    try:
+        first = _read(path).splitlines()[:1]
+    except ChatPromptError as exc:
+        problems.append(str(exc))
+    else:
+        if first != [f"# {stem}"]:
+            problems.append(f"{path.name}：第一行必须是 `# {stem}`")
+    module = _FILE.match(path.name).group(1)
+    if module not in MODULES + ADDONS:
+        problems.append(f"{path.name}：模块名不在 {MODULES + ADDONS} 中")
+    elif path.parent.name != module:
+        problems.append(f"{path.name}：应放在 {MODULES_DIR}/{module}/，现在在 {MODULES_DIR}/{path.parent.name}/")
+    if stem not in registered:
+        problems.append(f"{path.name}：未登记到 {LOCK_NAME}，请运行 $chat-prompt-maintenance 记录改版")
+    return problems
+
+
+def _changelog_headings(directory: Path) -> tuple[set[str], list[str]]:
+    path = directory / RECORDS_DIR / CHANGELOG_NAME
+    try:
+        text = _read(path) if path.is_file() else ""
+    except ChatPromptError as exc:
+        return set(), [str(exc)]
+    return set(re.findall(r"^### (chat_[a-z]+_v\d+)", text, re.M)), []
+
+
+def _check_registered(directory: Path, entries: dict, headings: set[str]) -> list[str]:
+    """锁文件登记过的版本：文件还在、内容没变、CHANGELOG 有记录。"""
+    problems = []
+    for stem, entry in entries.items():
+        path = version_path(directory, stem)
+        if not path.exists():
+            problems.append(f"{stem}.md：锁文件里登记了，但文件不存在（旧版本不能删除）")
+            continue
+        try:
+            digest = _sha256(_read(path))
+        except ChatPromptError as exc:
+            problems.append(str(exc))
+        else:
+            if not isinstance(entry, dict) or entry.get("sha256") != digest:
+                problems.append(f"{stem}.md：内容和锁文件记录的哈希不一致，修改没有记录；请运行 $chat-prompt-maintenance")
+        if stem not in headings:
+            problems.append(f"{stem}：{CHANGELOG_NAME} 里没有 `### {stem}` 条目")
+    return problems
+
+
+def _check_static(directory: Path, lock: dict) -> list[str]:
+    try:
+        assembled = _sha256(assemble(directory, lock["active"]))
+    except ChatPromptError as exc:
+        return [str(exc)]
+    if lock.get("static_sha256") != assembled:
+        return ["static_sha256 和当前版本拼装结果不一致，请重新运行 lock"]
+    return []
 
 
 def check(directory: Path = CHAT_DIR) -> list[str]:
@@ -93,41 +183,21 @@ def check(directory: Path = CHAT_DIR) -> list[str]:
         lock = _load_lock(directory)
     except ChatPromptError as exc:
         return [str(exc)]
-    problems = _check_active(lock["active"])
     files = _prompt_files(directory)
-    modules_dir = directory / MODULES_DIR
-    for stray in sorted(p.name for p in modules_dir.glob("*/*.md") if p.name.startswith("chat_") and not _FILE.match(p.name)):
-        problems.append(f"{stray}：文件名应为 chat_{{模块}}_v{{数字}}.md")
-    for loose in sorted(p.name for p in directory.glob("chat_*.md")):
-        problems.append(f"{loose}：版本文件应放在 {MODULES_DIR}/{{模块}}/ 下，不能放在根目录")
+    problems = _check_active(lock["active"]) + _check_layout(directory)
     for stem, path in files.items():
-        first = _read(path).splitlines()[:1]
-        if first != [f"# {stem}"]:
-            problems.append(f"{path.name}：第一行必须是 `# {stem}`")
-        module = _FILE.match(path.name).group(1)
-        if module not in MODULES:
-            problems.append(f"{path.name}：模块名不在 {MODULES} 中")
-        elif path.parent.name != module:
-            problems.append(f"{path.name}：应放在 {MODULES_DIR}/{module}/，现在在 {MODULES_DIR}/{path.parent.name}/")
-        if stem not in lock["files"]:
-            problems.append(f"{path.name}：未登记到 {LOCK_NAME}，请运行 $chat-prompt-maintenance 记录改版")
-    changelog_path = directory / RECORDS_DIR / CHANGELOG_NAME
-    changelog = _read(changelog_path) if changelog_path.exists() else ""
-    headings = set(re.findall(r"^### (chat_[a-z]+_v\d+)", changelog, re.M))
-    for stem, entry in lock["files"].items():
-        path = version_path(directory, stem)
-        if not path.exists():
-            problems.append(f"{stem}.md：锁文件里登记了，但文件不存在（旧版本不能删除）")
-            continue
-        if not isinstance(entry, dict) or entry.get("sha256") != _sha256(_read(path)):
-            problems.append(f"{stem}.md：内容和锁文件记录的哈希不一致，修改没有记录；请运行 $chat-prompt-maintenance")
-        if stem not in headings:
-            problems.append(f"{stem}：{CHANGELOG_NAME} 里没有 `### {stem}` 条目")
-    for v in lock["active"]:
-        if isinstance(v, str) and v not in lock["files"]:
-            problems.append(f"active 里的 {v} 没有登记在 files 中")
-    if not problems and lock.get("static_sha256") != _sha256(assemble(directory, lock["active"])):
-        problems.append("static_sha256 和当前版本拼装结果不一致，请重新运行 lock")
+        problems.extend(_check_file(stem, path, lock["files"]))
+    headings, changelog_problems = _changelog_headings(directory)
+    problems.extend(changelog_problems)
+    problems.extend(_check_registered(directory, lock["files"], headings))
+    problems.extend(f"active 里的 {v} 没有登记在 files 中" for v in lock["active"] if isinstance(v, str) and v not in lock["files"])
+    addons = lock.get("addons") or {}
+    if not isinstance(addons, dict):
+        problems.append(f"{LOCK_NAME} 的 addons 必须是对象")
+    else:
+        problems.extend(_check_addons(addons, lock["files"]))
+    if not problems:
+        problems.extend(_check_static(directory, lock))
     return problems
 
 
@@ -152,7 +222,46 @@ def static_prompt() -> ChatPrompt:
     return build()
 
 
-def update_lock(directory: Path = CHAT_DIR, active: list[str] | None = None) -> dict:
+def addon(name: str, directory: Path = CHAT_DIR) -> ChatPrompt:
+    """可选附加块（目前只有 agent）：单独取版本，不并入静态拼装。"""
+    lock = _load_lock(directory)
+    version = (lock.get("addons") or {}).get(name)
+    if not isinstance(version, str) or not version:
+        raise ChatPromptError(f"{LOCK_NAME} 没有登记 {name} 附加块，请运行 $chat-prompt-maintenance")
+    # 块名和版本名对不上、或版本没登记时，宁可报错也不能把别的正文当工具规则用。
+    if problems := _check_addons({name: version}, lock["files"]):
+        raise ChatPromptError(problems[0])
+    path = version_path(directory, version)
+    if not path.exists():
+        raise ChatPromptError(f"当前版本文件 {path.name} 不存在")
+    text = _read(path)
+    if text.splitlines()[:1] != [f"# {version}"]:
+        raise ChatPromptError(f"{path.name}：第一行必须是 `# {version}`")
+    digest = _sha256(text)
+    return ChatPrompt((version,), text.strip(), digest, digest == lock["files"].get(version, {}).get("sha256"))
+
+
+@lru_cache(maxsize=1)
+def agent_prompt() -> ChatPrompt:
+    """Agent 模式的工具规则；和静态提示词一样读一次。"""
+    return addon("agent")
+
+
+def _discover_addons(files: dict) -> dict[str, str]:
+    """锁文件是新建的、又没有指定附加块时，从现有文件里推：每个块只有一个版本才采用。"""
+    found: dict[str, list[str]] = {}
+    for stem in files:
+        if match := _FILE.match(f"{stem}.md"):
+            if match.group(1) in ADDONS:
+                found.setdefault(match.group(1), []).append(stem)
+    for name, versions in found.items():
+        if len(versions) > 1:
+            raise ChatPromptError(f"{name} 附加块有多个版本（{'、'.join(versions)}），请用 --addon {name}=<版本> 指定")
+    return {name: versions[0] for name, versions in found.items()}
+
+
+def update_lock(directory: Path = CHAT_DIR, active: list[str] | None = None,
+                addons: dict[str, str] | None = None) -> dict:
     """登记新版本文件并重算拼装哈希。已登记版本的内容不得改变。"""
     path = directory / LOCK_NAME
     lock = _load_lock(directory) if path.exists() else {"active": [], "files": {}}
@@ -168,8 +277,16 @@ def update_lock(directory: Path = CHAT_DIR, active: list[str] | None = None) -> 
         raise ChatPromptError(problems[0])
     if missing := [v for v in new_active if v not in files]:
         raise ChatPromptError(f"找不到版本文件：{missing}")
+    if addons is not None:
+        new_addons = dict(addons)
+    else:
+        # 锁文件里已有登记就沿用；整个锁文件是新建的才从现有文件推（每个附加块只有一个版本才采用）。
+        new_addons = dict(lock.get("addons") or {}) or _discover_addons(files)
+    if problems := _check_addons(new_addons, files):
+        raise ChatPromptError(problems[0])
     result = {
         "active": list(new_active),
+        "addons": dict(sorted(new_addons.items())),
         "files": dict(sorted(files.items())),
         "static_sha256": _sha256(assemble(directory, new_active)),
         "static_chars": len(assemble(directory, new_active)),
@@ -181,19 +298,26 @@ def update_lock(directory: Path = CHAT_DIR, active: list[str] | None = None) -> 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="聊天提示词检查与锁文件维护")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("check")
+    check_cmd = sub.add_parser("check")
+    check_cmd.add_argument("--dir", type=Path, default=CHAT_DIR)
     lock_cmd = sub.add_parser("lock")
     lock_cmd.add_argument("--active", nargs="+", help="新的当前版本，按 role sources odds method output 顺序")
+    lock_cmd.add_argument("--addon", action="append", default=[], metavar="名称=版本",
+                          help="可选附加块，例如 agent=chat_agent_v1；不给就不动已有的登记")
     lock_cmd.add_argument("--dir", type=Path, default=CHAT_DIR)
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
-            problems = check()
+            problems = check(args.dir)
             for p in problems:
                 print(f"- {p}")
             print("通过" if not problems else f"共 {len(problems)} 个问题")
             return 1 if problems else 0
-        result = update_lock(args.dir, args.active)
+        pairs = [item.split("=", 1) for item in args.addon if "=" in item]
+        if len(pairs) != len(args.addon) or any(not name or not version for name, version in pairs):
+            raise ChatPromptError("--addon 需要写成 名称=版本，例如 agent=chat_agent_v2")
+        addons = dict(pairs) if pairs else None
+        result = update_lock(args.dir, args.active, addons)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except ChatPromptError as exc:

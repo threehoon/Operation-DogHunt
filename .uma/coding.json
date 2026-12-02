@@ -1,0 +1,211 @@
+{
+  "version": 1,
+  "checks": [
+    {
+      "name": "skills-diff-check",
+      "argv": [
+        "git",
+        "diff",
+        "--check",
+        "--",
+        "AGENTS.md",
+        ".agents/skills/"
+      ],
+      "kind": "lint",
+      "origin": ".uma/coding.json: project skill documentation whitespace check",
+      "coverage": [
+        "AGENTS.md",
+        ".agents/skills/**",
+        ".uma/coding.json"
+      ]
+    },
+    {
+      "name": "skills-metadata-links",
+      "argv": [
+        "node",
+        "-e",
+        "const fs = require('node:fs'); const path = require('node:path'); const assert = require('node:assert/strict'); const names = ['api-address-maintenance', 'chat-prompt-maintenance', 'codebase-map', 'fast-delivery', 'folder-organization']; const files = ['AGENTS.md']; for (const name of names) { const file = '.agents/skills/' + name + '/SKILL.md'; const text = fs.readFileSync(file, 'utf8'); const front = /^---\\r?\\n([\\s\\S]*?)\\r?\\n---(?:\\r?\\n|$)/.exec(text); assert.ok(front, file + ': missing frontmatter'); assert.ok(front[1].split(/\\r?\\n/).includes('name: ' + name), file + ': name mismatch'); assert.match(front[1], /^description: \\S.+$/m, file + ': missing plain description'); assert.ok(text.includes('UMA'), file + ': missing UMA instructions'); files.push(file); } let links = 0; for (const file of files) { const text = fs.readFileSync(file, 'utf8'); for (const match of text.matchAll(/\\[[^\\]\\n]+\\]\\(([^)\\s]+)\\)/g)) { const target = match[1]; if (/^(?:[a-z]+:|#)/i.test(target)) continue; const local = path.resolve(path.dirname(file), decodeURIComponent(target.split('#')[0])); assert.ok(fs.existsSync(local), file + ': broken link ' + target); links++; } } console.log('Validated ' + names.length + ' skill headers, UMA instructions and ' + links + ' local Markdown links.');"
+      ],
+      "kind": "custom",
+      "origin": ".uma/coding.json: plain skill headers and literal local Markdown links (not full YAML validation)",
+      "coverage": [
+        "AGENTS.md",
+        ".agents/skills/**",
+        ".uma/coding.json"
+      ]
+    },
+    {
+      "name": "backend-offline-tests",
+      "argv": [
+        "sh",
+        "-c",
+        "cd backend && uv --no-cache run --locked python -m unittest discover -s tests"
+      ],
+      "kind": "test",
+      "origin": ".uma/coding.json: backend offline unit tests (README)",
+      "coverage": [
+        "backend/**",
+        "backend/.env.example"
+      ]
+    },
+    {
+      "name": "spread-pilot-tests",
+      "argv": [
+        "sh",
+        "-c",
+        "cd backend && uv --no-cache run --offline --locked --no-sync python -m unittest discover -s tests -p 'test_spread_pilot.py' -v"
+      ],
+      "kind": "test",
+      "origin": "Local NBA spread pilot; uses installed backend environment with no downloads",
+      "coverage": [
+        "backend/app/services/spread_pilot/**",
+        "backend/app/services/odds/season.py",
+        "backend/app/services/odds/schedule.py",
+        "backend/app/services/odds/board.py",
+        "backend/tests/test_spread_pilot.py",
+        "scripts/fetch_nba_odds.py"
+      ]
+    },
+    {
+      "name": "frontend-build",
+      "argv": [
+        "npm",
+        "--prefix",
+        "frontend",
+        "run",
+        "build"
+      ],
+      "kind": "build",
+      "origin": "frontend/package.json: type-check plus Vite production build",
+      "coverage": [
+        "frontend/**"
+      ]
+    },
+    {
+      "name": "storage-compose-config",
+      "argv": [
+        "docker",
+        "compose",
+        "--env-file",
+        "backend/.env",
+        "-f",
+        "deploy/compose.dev.yml",
+        "config",
+        "--quiet"
+      ],
+      "kind": "lint",
+      "origin": ".uma/coding.json: validate dev storage compose file (P1)",
+      "coverage": [
+        "deploy/**",
+        "backend/.env.example"
+      ]
+    },
+    {
+      "name": "storage-check",
+      "argv": [
+        "python3",
+        "scripts/check_storage.py"
+      ],
+      "kind": "custom",
+      "origin": ".uma/coding.json: live check of running doghunt-dev containers (make storage-check); needs Docker and running containers",
+      "coverage": [
+        "deploy/**",
+        "scripts/check_storage.py",
+        "Makefile"
+      ]
+    },
+    {
+      "name": "storage-docs-links",
+      "argv": [
+        "node",
+        "-e",
+        "const fs = require('node:fs'); const path = require('node:path'); const files = ['deploy/README.md', 'docs/codebase/storage.md', 'docs/codebase/backend.md', 'docs/codebase/chat.md', 'docs/codebase/spread-pilot.md', 'docs/handoff/2026-11-18-数据库接入P5读路径.md', 'CODEBASE.md', 'docs/api/README.md', 'docs/guides/项目目录说明.md', 'docs/handoff/INDEX.md', 'docs/handoff/2026-11-16-数据库接入P1本地基础设施.md', 'docs/handoff/2026-11-16-数据库接入P2关系库与迁移.md', 'docs/handoff/2026-11-17-数据库接入P3P4记忆表与Milvus接入.md', 'docs/plans/2026-11-15-数据库与向量库接入开发文档.md']; let links = 0; const bad = []; for (const file of files) { const text = fs.readFileSync(file, 'utf8'); for (const m of text.matchAll(/\\]\\(<?([^)>\\s]+)>?\\)/g)) { const t = m[1]; if (/^(?:[a-z]+:|#)/i.test(t)) continue; links++; const local = path.resolve(path.dirname(file), decodeURIComponent(t.split('#')[0])); if (!fs.existsSync(local)) bad.push(file + ' -> ' + t); } } if (bad.length) { console.error('Broken links:\\n' + bad.join('\\n')); process.exit(1); } console.log('Checked ' + links + ' local links in ' + files.length + ' files.');"
+      ],
+      "kind": "custom",
+      "origin": ".uma/coding.json: local Markdown links in P1 docs",
+      "coverage": [
+        "deploy/**",
+        "docs/**",
+        "CODEBASE.md"
+      ]
+    },
+    {
+      "name": "backend-db-integration",
+      "argv": [
+        "sh",
+        "-c",
+        "cd backend && DOGHUNT_TEST_INTEGRATION=1 uv run --locked python -m unittest discover -s tests -p 'test_memory_integration.py' -v"
+      ],
+      "kind": "test",
+      "origin": ".uma/coding.json: real Postgres integration tests (P2 gate); needs make storage-up",
+      "coverage": [
+        "backend/**"
+      ]
+    },
+    {
+      "name": "backend-bge-benchmark",
+      "argv": [
+        "sh",
+        "-c",
+        "cd backend && uv run --offline --locked --no-sync python -m app.services.memory.evaluate"
+      ],
+      "kind": "test",
+      "origin": "P5.5 real local BGE-M3 evaluation; no downloads, fails when the embed extra or cached weights are absent",
+      "coverage": [
+        "backend/**"
+      ]
+    },
+    {
+      "name": "backend-pg-isolated",
+      "argv": [
+        "python3",
+        "scripts/test_memory_postgres.py"
+      ],
+      "kind": "test",
+      "origin": "Disposable real PostgreSQL migration, backup/restore and index rebuild verification; requires PostgreSQL binaries in PATH",
+      "coverage": [
+        "backend/**",
+        "scripts/test_memory_postgres.py"
+      ]
+    },
+    {
+      "name": "backend-vector-integration",
+      "argv": [
+        "sh",
+        "-c",
+        "cd backend && DOGHUNT_TEST_REQUIRE_MILVUS=1 uv run --offline --locked --no-sync python -m unittest discover -s tests -p 'test_vector_integration.py' -v"
+      ],
+      "kind": "test",
+      "origin": ".uma/coding.json: real Milvus integration tests (P4 gate); needs make storage-up",
+      "coverage": [
+        "backend/**"
+      ]
+    },
+    {
+      "name": "frontend-component-imports",
+      "argv": [
+        "node",
+        "frontend/scripts/check-component-imports.mjs"
+      ],
+      "kind": "lint",
+      "origin": ".uma/coding.json: 单文件组件模板里用到的 PascalCase 组件必须有导入（vue-tsc 与 vite build 都不会报未解析组件，只在运行时打一条 warn）",
+      "coverage": [
+        "frontend/src/**",
+        "frontend/scripts/check-component-imports.mjs"
+      ]
+    },
+    {
+      "name": "frontend-focus-ring",
+      "argv": [
+        "node",
+        "frontend/scripts/check-focus-ring.mjs"
+      ],
+      "kind": "lint",
+      "origin": ".uma/coding.json: 关掉输入控件原生 outline 的规则必须在同一文件里给出 :focus-visible / :focus-within，否则键盘用户看不到焦点位置（vue-tsc 与构建都不检查样式语义）",
+      "coverage": [
+        "frontend/src/**",
+        "frontend/scripts/check-focus-ring.mjs"
+      ]
+    }
+  ]
+}

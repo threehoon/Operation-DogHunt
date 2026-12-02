@@ -1,4 +1,4 @@
-// 长期记忆的数据结构，对应需求文档第 9 节的“父块目录 → 子块条目”。后端还没有这组接口，目前只有演示数据在用。
+// 长期记忆的数据结构，对应需求文档第 9 节的“父块目录 → 子块条目”。本机 API 和显式开启的页面演示共用。
 
 /** 子块的状态：生效中、候选（从单次行为推断，未经确认）、已被替代、已过期、已停用、已归档。 */
 export type BlockStatus = 'active' | 'candidate' | 'superseded' | 'expired' | 'disabled' | 'archived'
@@ -30,9 +30,11 @@ export interface MemoryChild {
   supersededBy: string | null
   /** 被回答引用的次数。 */
   recalls: number
+  /** 原聊天调用编号；开发样例、其他来源和旧条目可能没有。 */
+  sourceTraceId?: string | null
 }
 
-export type MaintenanceAction = 'merge' | 'expire' | 'conflict' | 'archive' | 'split'
+export type MaintenanceAction = 'merge' | 'expire' | 'conflict' | 'archive' | 'split' | 'forget' | 'rebuild' | 'restore'
 
 export interface MaintenanceEntry {
   id: string

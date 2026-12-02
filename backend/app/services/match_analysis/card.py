@@ -27,8 +27,8 @@ class Factor:
     label: str  # 中文名，例如“实力差距”
     grade: str  # 资料等级：A
     source: str  # 具体来源，例如“BALLDONTLIE 整季比分推算”
-    ours: float | None = None  # 我方数值：推算的主队净胜分或总分
-    market_value: float | None = None  # 市场数值：共识的主队净胜分或总分
+    ours: float | None = None  # 推算值、当前共识线或所选平台盘口点
+    market_value: float | None = None  # 对照值：共识隐含净胜分、共识线或最早快照的共识线
     diff: float | None = None  # ours − market_value
     points_to: str | None = None
     is_reason: bool = False  # 算不算选边理由（达到门槛、样本够、方向明确）

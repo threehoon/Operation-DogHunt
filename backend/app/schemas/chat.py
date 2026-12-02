@@ -1,3 +1,4 @@
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -19,6 +20,17 @@ class ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     messages: list[ChatMessage] = Field(min_length=1, max_length=41)
     odds_selection: OddsSelection | None = None
+    # 前端每次新对话生成一个；带上它服务端才会把快照钉在这段对话上。
+    session_id: str | None = Field(default=None, min_length=8, max_length=64)
+
+    @field_validator("session_id")
+    @classmethod
+    def validate_session_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9._:-]+", value):
+            raise ValueError("会话标识只能包含字母、数字和 . _ : - 。")
+        return value
 
     @field_validator("messages")
     @classmethod
@@ -37,10 +49,22 @@ class TokenUsage(BaseModel):
     output_tokens: int = Field(ge=0)
 
 
+class ToolUse(BaseModel):
+    """一次工具调用的结果摘要，用于前端显示与成本面板统计。"""
+    name: str
+    ok: bool
+    ms: int = Field(ge=0)
+
+
 class ChatResponse(BaseModel):
     reply: str
     model: str
     usage: TokenUsage | None = None
+    # 以下字段只做展示与统计，不参与回答内容的判断；老接口不填也不算错。
+    elapsed_ms: int | None = Field(default=None, ge=0)
+    first_token_ms: int | None = Field(default=None, ge=0)
+    rounds: int | None = Field(default=None, ge=0)
+    tools: list[ToolUse] = Field(default_factory=list)
 
 
 class ModelStatus(BaseModel):

@@ -2,10 +2,13 @@
 // 聊天记录里的一条发言：用户的问题靠右，助手的回答按 Markdown 排版（上方先放服务端的分析卡）并附带模型、耗时和用量；两边都能一键复制。
 import { computed, h, ref, type FunctionalComponent } from 'vue'
 import AnalysisCards from './AnalysisCards.vue'
+import ToolTrace from './ToolTrace.vue'
 import { blocks } from './markdown'
-import { SELECTION_MARK, type Turn } from './types'
+import { SELECTION_MARK, type ToolRun, type Turn } from './types'
 
-const props = defineProps<{ turn: Turn; /** 回答还在逐段生成，不能复制。 */ streaming?: boolean }>()
+const props = defineProps<{ turn: Turn; /** 回答还在逐段生成，不能复制。 */ streaming?: boolean; /** 生成过程中实时收到的工具调用；完成后改用 turn.meta.tools 里的记录。 */ tools?: ToolRun[] }>()
+
+const toolRuns = computed<ToolRun[]>(() => props.tools?.length ? props.tools : props.turn.meta?.tools ?? [])
 
 const parts = computed(() => {
   const split = props.turn.role === 'user' ? props.turn.content.indexOf(SELECTION_MARK) : -1
@@ -47,11 +50,12 @@ async function copy(): Promise<void> {
         <span class="turn-badge" aria-hidden="true"></span>
         <span class="turn-author">NBA 助手</span>
         <span v-if="turn.meta" class="turn-meta">
-          {{ turn.meta.model }} · {{ turn.meta.seconds.toFixed(1) }} 秒<template v-if="turn.meta.usage"> · 输入 {{ turn.meta.usage.input_tokens }} / 输出 {{ turn.meta.usage.output_tokens }} tokens</template>
+          {{ turn.meta.model }} · <template v-if="turn.meta.elapsedMs != null">服务端 {{ (turn.meta.elapsedMs / 1000).toFixed(1) }} 秒<template v-if="turn.meta.firstTokenMs != null">（首字 {{ (turn.meta.firstTokenMs / 1000).toFixed(1) }} 秒）</template></template><template v-else>{{ turn.meta.seconds.toFixed(1) }} 秒</template><template v-if="turn.meta.tools?.length"> · {{ turn.meta.tools.length }} 次工具</template><template v-if="turn.meta.rounds"> · {{ turn.meta.rounds }} 轮</template><template v-if="turn.meta.usage"> · 输入 {{ turn.meta.usage.input_tokens }} / 输出 {{ turn.meta.usage.output_tokens }} tokens</template>
         </span>
         <span v-if="streaming" class="turn-meta turn-live">生成中…</span>
         <button v-else type="button" class="btn btn--sm btn--quiet turn-copy" @click="copy">{{ copied ? '已复制' : '复制' }}</button>
       </header>
+      <ToolTrace v-if="toolRuns.length" :tools="toolRuns" />
       <AnalysisCards v-if="turn.analysis?.length" :cards="turn.analysis" />
       <Markdown v-if="turn.content" :text="turn.content" />
     </template>

@@ -1,5 +1,6 @@
 """整季比分实力分（BALLDONTLIE）、球队效率（DunkAPI）与额度账本；不访问真实接口，Key 用假值。"""
 
+import _isolation  # noqa: F401  先于任何 app 模块：测试库、日志目录与记忆开关（见 _isolation.py）
 import json
 import tempfile
 import unittest
@@ -101,6 +102,7 @@ class SeasonStrengthTests(unittest.TestCase):
                 self.assertIn("增量", season.refresh_season(root, now + timedelta(hours=7)))
                 fetch.assert_called_once_with("k", 2026, "2026-11-07", "2026-11-14")
             saved = season.load_season(root)
+            self.assertEqual(saved["capture_completed_at"], (now + timedelta(hours=7)).isoformat())
             self.assertEqual([(g["id"], g["home_score"]) for g in saved["games"]], [(1, 100), (2, 101), (3, 95)])
             with patch.object(balldontlie, "load_key", return_value="k"), \
                  patch.object(balldontlie, "fetch_season_games", side_effect=balldontlie.ScheduleError("HTTP 429")):

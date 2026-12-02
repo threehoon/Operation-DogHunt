@@ -198,7 +198,9 @@ class RouteTests(FileLogCase, unittest.IsolatedAsyncioTestCase):
             response = await self.client.post("/api/v1/chat/stream", json={"messages": [{"role": "user", "content": "凯尔特人怎么看"}]})
         trace_id = response.headers["x-trace-id"]
         events = [e["event"] for e in self.entries() if e["trace_id"] == trace_id]
-        self.assertEqual(events, ["chat.context", "chat.end", "http.request"])
+        self.assertEqual(events, ["chat.context", "memory.recall", "chat.end", "http.request"])
+        recall = next(e for e in self.entries() if e["trace_id"] == trace_id and e["event"] == "memory.recall")
+        self.assertEqual(recall["data"]["reason"], "disabled")
         archive = json.loads((self.root / "traces" / f"{trace_id}.json").read_text(encoding="utf-8"))
         self.assertEqual((archive["outcome"], archive["reply"], archive["reply_complete"]), ("done", "分析", True))
         self.assertEqual([card["away"] for card in archive["analysis_cards"].values()], ["Boston Celtics"])

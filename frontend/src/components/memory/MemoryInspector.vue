@@ -8,6 +8,7 @@ import { KIND_LABEL, STATUS_LABEL, STATUS_TONE, recallNote, recallable } from '.
 
 const props = defineProps<{
   child: MemoryChild
+  busy: boolean
   parent: MemoryParent | undefined
   /** 替代了这一条的子块，以及被这一条替代的子块。 */
   successor: MemoryChild | undefined
@@ -59,7 +60,7 @@ watch(() => props.child.id, () => {
 
     <div v-if="editing" class="editor">
       <label :for="`memory-edit-${child.id}`" class="sr-only">修改内容</label>
-      <textarea :id="`memory-edit-${child.id}`" v-model="draft" rows="4" maxlength="400"></textarea>
+      <textarea :id="`memory-edit-${child.id}`" v-model="draft" rows="4" maxlength="300"></textarea>
       <div class="editor-actions">
         <button type="button" class="btn btn--sm btn--primary" :disabled="!draft.trim()" @click="save">保存为新版本</button>
         <button type="button" class="btn btn--sm" @click="editing = false">取消</button>
@@ -73,20 +74,19 @@ watch(() => props.child.id, () => {
     <p v-for="item in predecessors" :key="item.id" class="relation">替代了 <button type="button" class="link relation-link" @click="emit('jump', item.id)">{{ item.id }} {{ item.title }}</button></p>
 
     <dl class="facts">
-      <div><dt>来源</dt><dd>{{ child.source.label }}</dd></div>
+      <div><dt>来源</dt><dd>{{ child.source.label }}<small v-if="child.sourceTraceId"><RouterLink class="link" :to="{ name: 'logs', query: { trace: child.sourceTraceId } }">查看原聊天 · {{ child.sourceTraceId }}</RouterLink></small></dd></div>
       <div><dt>适用范围</dt><dd>{{ child.scope }}</dd></div>
       <div><dt>更新时间</dt><dd class="num">{{ dateTime(child.updatedAt) }}<small>{{ ago(child.updatedAt, now) }}</small></dd></div>
       <div><dt>有效期</dt><dd class="num">{{ expiry }}</dd></div>
       <div><dt>被回答引用</dt><dd class="num">{{ child.recalls }} 次</dd></div>
     </dl>
 
-    <footer class="inspector-actions">
-      <button type="button" class="btn btn--sm" :disabled="editing" @click="startEdit">修改</button>
-      <button v-if="child.status === 'candidate'" type="button" class="btn btn--sm btn--primary" @click="emit('confirm')">确认为固定要求</button>
-      <button v-if="child.status === 'active' || child.status === 'candidate'" type="button" class="btn btn--sm" @click="emit('status', 'disabled')">停用</button>
-      <button v-if="child.status === 'disabled'" type="button" class="btn btn--sm" @click="emit('status', 'active')">重新启用</button>
-      <button v-if="child.status === 'archived'" type="button" class="btn btn--sm" @click="emit('status', 'active')">从归档恢复</button>
-      <button type="button" class="btn btn--sm forget" @click="emit('forget')">忘记</button>
+    <footer class="inspector-actions" :aria-busy="busy">
+      <button v-if="['active', 'candidate', 'disabled'].includes(child.status)" type="button" class="btn btn--sm" :disabled="editing || busy" @click="startEdit">修改</button>
+      <button v-if="child.status === 'candidate' && (!child.expiresAt || Date.parse(child.expiresAt) > now)" type="button" class="btn btn--sm btn--primary" :disabled="busy" @click="emit('confirm')">确认记忆</button>
+      <button v-if="child.status === 'active' || child.status === 'candidate'" type="button" class="btn btn--sm" :disabled="busy" @click="emit('status', 'disabled')">停用</button>
+      <button v-if="child.status === 'disabled'" type="button" class="btn btn--sm" :disabled="busy" @click="emit('status', 'active')">恢复</button>
+      <button type="button" class="btn btn--sm forget" :disabled="busy" @click="emit('forget')">忘记</button>
     </footer>
   </article>
 </template>
@@ -98,7 +98,7 @@ watch(() => props.child.id, () => {
 .inspector-body { margin: 16px 0 0; font-size: 15px; line-height: 1.85; }
 .editor { margin-top: 16px; }
 .editor textarea { display: block; width: 100%; padding: 12px 14px; border: 1px solid var(--cyan-line); border-radius: var(--radius); outline: 0; resize: vertical; background: var(--well); color: var(--text); font-size: 15px; line-height: 1.8; }
-.editor textarea:focus { border-color: var(--cyan); }
+.editor textarea:focus-visible { border-color: var(--cyan); outline: 2px solid var(--cyan); outline-offset: -3px; }
 .editor-actions { display: flex; gap: 8px; margin-top: 8px; }
 
 .recall { display: flex; align-items: center; gap: 10px; margin: 16px 0 0; padding: 9px 12px; border: 1px solid rgba(116, 197, 158, .24); border-radius: var(--radius); background: var(--green-soft); font-size: 13px; color: #b3dfc9; }

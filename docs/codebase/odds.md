@@ -5,8 +5,8 @@
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | odds |
-| 核对日期 | 2026-11-11（Asia/Shanghai） |
-| 核对范围 | 当日增量：独立比赛页面与聊天对快照的只读使用；取数和保存流程未变 |
+| 核对日期 | 2026-12-01（Asia/Shanghai） |
+| 核对范围 | 快照保存的采集完成时间与让分试点的截止校验 |
 | 实现状态 | 独立比赛页读取和手动更新，聊天每次只读保存数据；仍支持独立脚本，非完整赛程 |
 | 验证程度 | 历史真实取数保留；本次 19 项离线检查、构建及两次真实模型读取成功，未新增盘口取数 |
 
@@ -28,7 +28,7 @@ API 是程序访问外部服务的通道；此工具通过 The Odds API 获取�
 ## 输入、输出和依赖
 
 - 输入：`THE_ODDS_API_KEY`；请求 NBA、美国地区 `us`、`spreads,totals`，十进制赔率。
-- 输出：`data/odds/<UTC时间>-<随机编号>/snapshot.json` 和 `odds.csv`；原始响应、整理记录、采集时间与额度信息分开保存。
+- 输出：`data/odds/<UTC时间>-<随机编号>/snapshot.json` 和 `odds.csv`。新 JSON 快照新增微秒精度的 `capture_completed_at`，用于判定赛前截止。JSON 和 CSV 的 `fetched_at` 继续保留秒级格式。
 - 依赖：原脚本使用 Python 3 标准库和外部 The Odds API；网站通过 [后端适配层](../../backend/app/integrations/odds.py) 复用脚本，经 [盘口服务](../../backend/app/services/odds/board.py) 和 [路由](../../backend/app/api/routes/odds.py) 提供给 [前端卡片](../../frontend/src/components/odds/MatchBoard.vue)。
 - 使用入口与限制详见 [API 取数说明](../guides/API取数使用说明.md)。
 

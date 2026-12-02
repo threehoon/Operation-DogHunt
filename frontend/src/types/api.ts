@@ -47,4 +47,12 @@ export interface ChatResponse {
   reply: string
   model: string
   usage?: { input_tokens: number; output_tokens: number } | null
+  /** 本次回答用了多久（毫秒）；单次调用与老后端可能没有。 */
+  elapsed_ms?: number | null
+  /** 从发出到第一个字的毫秒数。 */
+  first_token_ms?: number | null
+  /** 模型跑了几轮（含作答轮）；Agent 模式关闭时没有。 */
+  rounds?: number | null
+  /** 这次回答真正调用的工具。 */
+  tools?: { name: string; ok: boolean; ms: number }[]
 }

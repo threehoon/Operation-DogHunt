@@ -1,14 +1,14 @@
 <script setup lang="ts">
 // 长期记忆：父块是目录，子块是具体条目。可以查看来源与有效期，修改、停用、确认、忘记（可撤销），并查看后台维护记录。
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import DemoRibbon from '@/components/common/DemoRibbon.vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { getMemory, getMemoryChild, mutateMemory } from '@/api/memory'
+import type { MemoryMutation, MemoryTree } from '@/api/memory'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { ACTION_LABEL, ACTION_TONE, recallable } from '@/components/memory/labels'
 import MemoryInspector from '@/components/memory/MemoryInspector.vue'
 import MemoryRack from '@/components/memory/MemoryRack.vue'
 import { ago, dateTime } from '@/components/odds/format'
 import { demoMemory } from '@/demo/memory'
-import { demoEnabled, setDemo } from '@/stores/demo'
 import { now } from '@/stores/system'
 import type { MaintenanceEntry, MemoryChild, MemoryParent } from '@/types/memory'
 
@@ -25,60 +25,175 @@ const search = ref('')
 const forgotten = ref<{ child: MemoryChild; index: number } | null>(null)
 let undoTimer = 0
 
-// 后端还没有记忆接口：演示数据打开时载入一份可以随便操作的演示内容，关闭时清空。
-watch(demoEnabled, (enabled) => {
-  const data = enabled ? demoMemory() : { parents: [], children: [], log: [] }
+const demo = ref(false)
+const loading = ref(true)
+const pending = ref(false)
+const loadError = ref('')
+const actionError = ref('')
+const forgetDialog = ref<HTMLDialogElement | null>(null)
+const forgetTarget = ref<MemoryChild | null>(null)
+const rackRegion = ref<HTMLElement | null>(null)
+let requestGeneration = 0
+let detailGeneration = 0
+
+function apply(data: MemoryTree): void {
   parents.value = data.parents
   children.value = data.children
   log.value = data.log
-  selectedId.value = data.children.find((child) => child.status === 'active')?.id ?? null
+  if (!data.children.some((child) => child.id === selectedId.value)) {
+    selectedId.value = data.children.find(recallable)?.id ?? data.children[0]?.id ?? null
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : '记忆操作失败，请刷新后重试。'
+}
+
+async function load(): Promise<void> {
+  const generation = ++requestGeneration
+  loading.value = true
+  loadError.value = ''
+  try {
+    const tree = await getMemory()
+    if (generation === requestGeneration) apply(tree)
+  } catch (error) {
+    if (generation === requestGeneration) loadError.value = errorText(error)
+  } finally {
+    if (generation === requestGeneration) loading.value = false
+  }
+}
+
+function switchMode(enabled: boolean): void {
+  requestGeneration++
+  detailGeneration++
+  demo.value = enabled
+  loadError.value = ''
+  actionError.value = ''
+  selectedId.value = null
   forgotten.value = null
-}, { immediate: true })
+  window.clearTimeout(undoTimer)
+  if (enabled) {
+    loading.value = false
+    apply(demoMemory())
+  } else {
+    apply({ parents: [], children: [], log: [] })
+    void load()
+  }
+}
+
+async function selectChild(id: string): Promise<void> {
+  selectedId.value = id
+  actionError.value = ''
+  if (demo.value || pending.value) return
+  const generation = ++detailGeneration
+  try {
+    const child = await getMemoryChild(id)
+    if (generation === detailGeneration && selectedId.value === id) replaceChild(child)
+  } catch (error) {
+    if (generation === detailGeneration) actionError.value = errorText(error)
+  }
+}
 
 const selected = computed(() => children.value.find((child) => child.id === selectedId.value) ?? null)
+type MemoryFilter = typeof filter.value
+
+function matchesStatus(child: MemoryChild, status: MemoryFilter): boolean {
+  const active = recallable(child)
+  return status === 'all' || (status === 'active' && active) ||
+    (status === 'candidate' && child.status === 'candidate') ||
+    (status === 'idle' && !active && child.status !== 'candidate')
+}
+
 const counts = computed(() => ({
   all: children.value.length,
-  active: children.value.filter(recallable).length,
-  candidate: children.value.filter((child) => child.status === 'candidate').length,
-  idle: children.value.filter((child) => child.status !== 'active' && child.status !== 'candidate').length,
+  active: children.value.filter((child) => matchesStatus(child, 'active')).length,
+  candidate: children.value.filter((child) => matchesStatus(child, 'candidate')).length,
+  idle: children.value.filter((child) => matchesStatus(child, 'idle')).length,
 }))
 const dimmed = computed(() => {
   const words = search.value.trim().toLowerCase()
   return new Set(children.value.filter((child) => {
-    const inFilter = filter.value === 'all' || (filter.value === 'idle' ? child.status !== 'active' && child.status !== 'candidate' : child.status === filter.value)
+    const inFilter = matchesStatus(child, filter.value)
     const inSearch = !words || `${child.id} ${child.title} ${child.body} ${child.source.label} ${child.scope}`.toLowerCase().includes(words)
     return !(inFilter && inSearch)
   }).map((child) => child.id))
 })
 const matched = computed(() => children.value.length - dimmed.value.size)
 
-function update(patch: Partial<MemoryChild>): void {
+function replaceChild(child: MemoryChild, index = 0): void {
+  const existing = children.value.findIndex((row) => row.id === child.id)
+  children.value.splice(existing < 0 ? index : existing, existing < 0 ? 0 : 1, child)
+}
+
+function sampleMutation(child: MemoryChild, mutation: MemoryMutation): MemoryChild {
+  const updatedAt = new Date().toISOString()
+  switch (mutation.action) {
+    case 'edit': return { ...child, title: mutation.title, body: mutation.body, version: child.version + 1, updatedAt }
+    case 'confirm': return { ...child, status: 'active', kind: 'explicit', updatedAt }
+    case 'disable': case 'forget': return { ...child, status: 'disabled', updatedAt }
+    case 'restore': return { ...child, status: child.kind === 'inferred' ? 'candidate' : 'active', updatedAt }
+  }
+}
+
+async function mutate(child: MemoryChild | null, mutation: MemoryMutation): Promise<void> {
+  if (!child || pending.value) return
+  pending.value = true
+  detailGeneration++
+  actionError.value = ''
+  try {
+    const updated = demo.value ? sampleMutation(child, mutation) : await mutateMemory(child.id, mutation)
+    if (mutation.action === 'forget') {
+      const index = children.value.findIndex((item) => item.id === child.id)
+      if (index >= 0) children.value.splice(index, 1)
+      selectedId.value = null
+      forgotten.value = { child, index: Math.max(index, 0) }
+      window.clearTimeout(undoTimer)
+      undoTimer = window.setTimeout(() => { if (!pending.value) forgotten.value = null }, UNDO_MS)
+      await nextTick()
+      rackRegion.value?.focus()
+    } else if (mutation.action === 'restore' && forgotten.value?.child.id === child.id) {
+      const entry = forgotten.value
+      window.clearTimeout(undoTimer)
+      replaceChild(demo.value ? entry.child : updated, entry.index)
+      selectedId.value = child.id
+      forgotten.value = null
+    } else {
+      replaceChild(updated)
+    }
+    if (!demo.value) void load()
+  } catch (error) {
+    actionError.value = errorText(error)
+  } finally {
+    pending.value = false
+  }
+}
+
+function save(body: string): void {
   const child = selected.value
-  if (!child) return
-  Object.assign(child, patch, { updatedAt: new Date().toISOString() })
+  if (child) void mutate(child, { action: 'edit', title: child.title, body, version: child.version })
 }
 
-function forget(): void {
-  const index = children.value.findIndex((child) => child.id === selectedId.value)
-  if (index < 0) return
-  const [child] = children.value.splice(index, 1)
-  forgotten.value = { child, index }
-  selectedId.value = null
+async function askForget(): Promise<void> {
+  forgetTarget.value = selected.value
+  await nextTick()
+  const dialog = forgetDialog.value
+  if (!dialog || dialog.open || !forgetTarget.value) return
+  dialog.showModal()
+  dialog.querySelector<HTMLElement>('[autofocus]')?.focus()
+}
+
+function confirmForget(): void {
+  const target = forgetTarget.value
+  forgetDialog.value?.close()
+  void mutate(target, { action: 'forget' })
+}
+
+onMounted(() => void load())
+onBeforeUnmount(() => {
+  requestGeneration++
+  detailGeneration++
   window.clearTimeout(undoTimer)
-  undoTimer = window.setTimeout(() => {
-    forgotten.value = null
-  }, UNDO_MS)
-}
-
-function undo(): void {
-  if (!forgotten.value) return
-  window.clearTimeout(undoTimer)
-  children.value.splice(forgotten.value.index, 0, forgotten.value.child)
-  selectedId.value = forgotten.value.child.id
-  forgotten.value = null
-}
-
-onBeforeUnmount(() => window.clearTimeout(undoTimer))
+})
 </script>
 
 <template>
@@ -91,26 +206,39 @@ onBeforeUnmount(() => window.clearTimeout(undoTimer))
       </div>
     </header>
 
-    <DemoRibbon v-if="demoEnabled" class="reveal" reason="后端还没有记忆的保存和召回；这里的修改、停用、忘记只作用于这一页的演示内容，刷新后恢复。" />
-
-    <EmptyState v-if="!parents.length" title="还没有长期记忆">
-      <p>自动保存、按父块子块整理和定期维护还没有在后端实现，所以这里没有任何记住的内容。聊天目前不会跨对话记忆。</p>
-      <template #actions>
-        <button type="button" class="btn btn--amber" @click="setDemo(true)">用演示数据预览界面</button>
+    <aside v-if="demo" class="memory-notice panel" aria-label="演示数据说明">
+      <span class="tag tag--warn">演示数据</span>
+      <p>这些条目只用来试操作，不会写入本机记忆库。</p>
+      <button type="button" class="btn btn--sm" :disabled="pending" @click="switchMode(false)">返回本机记忆</button>
+    </aside>
+    <p v-if="loading" class="memory-notice panel" role="status">正在读取本机记忆…</p>
+    <aside v-if="loadError" class="memory-notice panel" role="alert">
+      <p>{{ loadError }}</p>
+      <button type="button" class="btn btn--sm" :disabled="pending" @click="load">重试</button>
+      <button type="button" class="btn btn--sm btn--amber" :disabled="pending" @click="switchMode(true)">查看演示数据</button>
+    </aside>
+    <p v-if="actionError" class="memory-notice panel" role="alert">{{ actionError }}</p>
+    <EmptyState v-if="!loading && !loadError && !children.length" title="还没有长期记忆">
+      <p v-if="!demo">本机库暂时没有可见条目。聊天后的自动提取默认关闭；只有开启并成功保存后，新条目才会出现在这里。</p>
+      <p v-else>演示条目已全部移除。返回本机记忆再进入演示，就能重新载入。</p>
+      <template v-if="!demo" #actions>
+        <button type="button" class="btn" :disabled="pending" @click="load">刷新本机记忆</button>
+        <button type="button" class="btn btn--amber" :disabled="pending" @click="switchMode(true)">查看演示数据</button>
       </template>
     </EmptyState>
 
-    <template v-else>
+    <template v-if="parents.length">
       <div class="toolbar reveal" style="--i: 1">
         <div class="seg" role="group" aria-label="按状态筛选">
           <button v-for="option in [['all', '全部'], ['active', '生效中'], ['candidate', '候选'], ['idle', '不再召回']] as const" :key="option[0]" type="button" :aria-pressed="filter === option[0]" @click="filter = option[0]">{{ option[1] }}<span class="seg-count">{{ counts[option[0]] }}</span></button>
         </div>
         <input v-model="search" class="input search" type="search" placeholder="搜索记住的内容、来源或适用范围" aria-label="搜索记忆" />
         <span class="toolbar-count num" role="status">{{ parents.length }} 个父块 · {{ matched }} / {{ children.length }} 条子块</span>
+        <button v-if="!demo && children.length" type="button" class="btn btn--sm" :disabled="loading || pending" @click="load">刷新</button>
       </div>
 
-      <div class="racks reveal" style="--i: 2">
-        <MemoryRack v-for="(parent, index) in parents" :key="parent.id" :parent="parent" :index="index" :children="children.filter((child) => child.parentId === parent.id)" :selected="selectedId" :dimmed="dimmed" @select="selectedId = $event" />
+      <div ref="rackRegion" class="racks reveal" style="--i: 2" tabindex="-1" role="region" aria-label="记忆机柜">
+        <MemoryRack v-for="(parent, index) in parents" :key="parent.id" :parent="parent" :index="index" :children="children.filter((child) => child.parentId === parent.id)" :selected="selectedId" :dimmed="dimmed" @select="selectChild" />
       </div>
 
       <div class="detail reveal" style="--i: 3">
@@ -120,11 +248,12 @@ onBeforeUnmount(() => window.clearTimeout(undoTimer))
           :parent="parents.find((parent) => parent.id === selected!.parentId)"
           :successor="children.find((child) => child.id === selected!.supersededBy)"
           :predecessors="children.filter((child) => child.supersededBy === selected!.id)"
-          @save="update({ body: $event, version: selected.version + 1 })"
-          @status="update({ status: $event })"
-          @confirm="update({ status: 'active', kind: 'explicit', expiresAt: null })"
-          @forget="forget"
-          @jump="selectedId = $event"
+          :busy="pending || loading"
+          @save="save"
+          @status="mutate(selected, { action: $event === 'disabled' ? 'disable' : 'restore' })"
+          @confirm="mutate(selected, { action: 'confirm' })"
+          @forget="askForget"
+          @jump="selectChild"
         />
         <div v-else class="detail-none panel"><p>在上面的机柜里点一条子块，查看它的内容、来源和有效期。</p></div>
 
@@ -152,16 +281,30 @@ onBeforeUnmount(() => window.clearTimeout(undoTimer))
       </ul>
     </template>
 
-    <Transition name="toast">
-      <div v-if="forgotten" class="toast" role="status">
-        <span>已忘记「{{ forgotten.child.title }}」，后续不会再使用。</span>
-        <button type="button" class="btn btn--sm btn--primary" @click="undo">撤销</button>
+    <dialog ref="forgetDialog" class="forget-dialog panel" aria-labelledby="forget-heading">
+      <div v-if="forgetTarget">
+        <h2 id="forget-heading" class="section-title">忘记这条记忆？</h2>
+        <p>「{{ forgetTarget.title }}」将从列表隐藏，也不会用于以后的回答。原聊天存档不会删除。</p>
+        <form method="dialog" class="memory-dialog-actions">
+          <button type="submit" class="btn" autofocus>取消</button>
+          <button type="button" class="btn forget-confirm" @click="confirmForget">确认忘记</button>
+        </form>
       </div>
-    </Transition>
+    </dialog>
+    <div v-if="forgotten" class="toast">
+      <span role="status">已忘记「{{ forgotten.child.title }}」。</span>
+      <button type="button" class="btn btn--sm btn--primary" :disabled="pending" @click="mutate(forgotten.child, { action: 'restore' })">撤销</button>
+    </div>
   </section>
 </template>
 
 <style scoped>
+.memory-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 0 0 18px; padding: 12px 16px; }
+.memory-notice p { flex: 1 0 min(100%, 14rem); margin: 0; }
+.forget-dialog { color: var(--text); background: var(--panel-solid); width: min(28rem, calc(100% - 32px)); padding: 22px; }
+.forget-dialog::backdrop { background: var(--well); opacity: .78; }
+.memory-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.forget-confirm { color: var(--red); border-color: var(--red); }
 .toolbar { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; margin-bottom: 18px; }
 .search { flex: 1 1 240px; max-width: 380px; }
 .toolbar-count { margin-left: auto; font-size: 12px; color: var(--text-3); white-space: nowrap; }
