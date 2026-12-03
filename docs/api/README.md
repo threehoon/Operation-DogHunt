@@ -62,6 +62,10 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 | `POST` | `http://127.0.0.1:8000/api/v1/chat/stream` | 逐段返回回答；调用模型，可能计费 | 同上 |
 | `GET` | `http://127.0.0.1:8000/api/v1/odds` | 只读本地盘口快照；不刷新供应商 | [odds.py](../../backend/app/api/routes/odds.py) |
 | `GET` | `http://127.0.0.1:8000/api/v1/predictions/spread-pilot` | 预测记录页读取已配置的 SQLite 让分台账。返回清单、记录、正式样本汇总和锁定覆盖率。账本不存在时返回空台账，读取失败返回 503 | [后端路由](../../backend/app/api/routes/predictions.py) · [前端调用](../../frontend/src/api/spreadPilot.ts) |
+| `GET` | `http://127.0.0.1:8000/api/v1/predictions/spread-pilot/candidates` | 记录页锁定前的候选：读最新本地盘口与赛季快照，逐场给出阶段（`waiting` 没到窗口 / `ready` 可锁定 / `blocked` 条件不齐 / `closed` 已过期 / `frozen` 已锁定）、阻挡原因码与中文说明、当前报价和估计，并用 `plan_saved` 说明今天的清单是否已存；早于美东今天的场次不列。只读，不调用供应商；响应 `Cache-Control: no-store`，读取失败 503 | [后端路由](../../backend/app/api/routes/predictions.py) · [实现](../../backend/app/services/spread_pilot/web.py) · [前端调用](../../frontend/src/api/spreadPilot.ts) |
+| `POST` | `http://127.0.0.1:8000/api/v1/predictions/spread-pilot/plan` | 保存今日清单，JSON `{"day": "YYYY-MM-DD"}`；要求赛季快照已覆盖当日、且在第一场锁定窗口开启前，等同 `pilot plan`。条件不满足 422 并给出中文原因，写入失败 503 | 同上 |
+| `POST` | `http://127.0.0.1:8000/api/v1/predictions/spread-pilot/games/{event_id}/freeze` | 锁定一场，判据与 CLI 完全一致（赛前 60–45 分钟、盘口与赛季快照采集时间合格），写入 `data/app/spread-pilot.sqlite3`，等同 `pilot freeze`。不在窗口、不满足条件或当天还没存清单 422 中文原因，重复锁定 422，写入失败 503 | 同上 |
+| `POST` | `http://127.0.0.1:8000/api/v1/predictions/spread-pilot/games/{event_id}/settle` | 用最新赛季快照的最终比分结算，返回 `settled` / `already_settled` / `pending`，等同 `pilot settle`。账本还不存在 422，写入失败 503 | 同上 |
 | `GET` | `http://127.0.0.1:8000/api/v1/predictions/calibration` | 按把握档位（高/中/低 × 让分、总分）统计样本、胜负走、命中率与平均误差：读本机聊天归档的分析卡与赛季最终比分，只读；样本不足或高档位没跑赢低档位时带 `warnings`；响应 `Cache-Control: no-store`，读取失败 503 | [后端路由](../../backend/app/api/routes/predictions.py) · [实现](../../backend/app/services/calibration.py) · [前端调用](../../frontend/src/api/calibration.ts) |
 | `GET` | `http://127.0.0.1:8000/api/v1/chat/usage` | 最近 50 次完成回答的延迟与成本：平均/最慢耗时、首字延迟、输入输出 token、各工具调用次数；配置了每百万 token 价格时折算成本；响应 `Cache-Control: no-store`，读取失败 503 | [后端路由](../../backend/app/api/routes/chat.py) · [聚合](../../backend/app/services/chat/usage.py) · [前端调用](../../frontend/src/api/chatUsage.ts) |
 | `POST` | `http://127.0.0.1:8000/api/v1/odds/refresh` | 请求新盘口并后台补充赛程、伤病、球队效率和整季比分；可能消耗额度 | 同上、[board.py](../../backend/app/services/odds/board.py) |
@@ -70,7 +74,7 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 | `GET` | `http://127.0.0.1:8000/api/docs` | 自动生成的接口说明页面 | [main.py](../../backend/app/main.py) |
 | `GET` | `http://127.0.0.1:8000/api/openapi.json` | OpenAPI：供程序读取的接口格式说明 | 同上 |
 
-所有经过后端的响应都带 `X-Trace-Id` 响应头（调用编号，由 [trace_middleware.py](../../backend/app/core/trace_middleware.py) 生成，`/api/v1/logs` 除外），前端报错提示据此链接到 `/logs?trace=编号` 页面。接口总前缀由 `main.create_app` 的 `/api/v1` 决定，具体路由由 [api/router.py](../../backend/app/api/router.py) 注册。前端调用位置：[client.ts](../../frontend/src/api/client.ts)、[chat.ts](../../frontend/src/api/chat.ts)、[health.ts](../../frontend/src/api/health.ts)、[odds.ts](../../frontend/src/api/odds.ts)。预测试点写入由 CLI 负责；效果统计页的指标仍是沙盘演示数据，页顶「按把握档位的命中率」读真实聊天归档（`calibration.ts`）。长期记忆从页面调用 [memory.ts](../../frontend/src/api/memory.ts) 读取或管理本机库。
+所有经过后端的响应都带 `X-Trace-Id` 响应头（调用编号，由 [trace_middleware.py](../../backend/app/core/trace_middleware.py) 生成，`/api/v1/logs` 除外），前端报错提示据此链接到 `/logs?trace=编号` 页面。接口总前缀由 `main.create_app` 的 `/api/v1` 决定，具体路由由 [api/router.py](../../backend/app/api/router.py) 注册。前端调用位置：[client.ts](../../frontend/src/api/client.ts)、[chat.ts](../../frontend/src/api/chat.ts)、[health.ts](../../frontend/src/api/health.ts)、[odds.ts](../../frontend/src/api/odds.ts)。试点台账的网页写入（清单、锁定、结算）与 CLI 写同一份 SQLite，判据共用 `prospective_issues`；效果统计页默认显示真实台账指标，「演示数据」要显式带 `?demo=1` 才进入，页顶「按把握档位的命中率」读真实聊天归档（`calibration.ts`）。长期记忆从页面调用 [memory.ts](../../frontend/src/api/memory.ts) 读取或管理本机库。
 
 ## 本机开发存储（Docker）
 

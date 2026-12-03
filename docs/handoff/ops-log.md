@@ -6,6 +6,10 @@
 
 | 时间 | 操作 | 端口与结果 | 留下的东西 |
 | --- | --- | --- | --- |
+| 2026-12-03 16:46 | 复核修复后再次冒烟：在 8000 起 Uvicorn（日志 `/tmp/doghunt-backend2.log`），重打四个接口确认新增的 `plan_saved` 与原因码分支不报 500，然后 `pkill` | 候选 200 带 `no-store`、4 场 `waiting`、`plan_saved` 为 false；`/freeze` 422「不在锁定窗口（开赛前 60–45 分钟）」、`/settle` 422「还没有台账，先锁定一场比赛」、`POST /plan` 422「今天还不能保存清单：…」；三个 422 都带 `no-store`；停止后 `lsof :8000` 无监听 | 无；`data/app/` 仍未生成台账，存储容器未动 |
+| 2026-12-03 16:37 | 为试点台账新接口做真实进程冒烟：在 8000 起 Uvicorn（无 `--reload`，日志 `/tmp/doghunt-backend.log`），跑完候选/清单/锁定/结算四个接口后用 `pkill` 停掉 | 冒烟结果：候选 200 带 `no-store`、4 场 `waiting`；`POST /plan`、`/freeze`、`/settle` 均 422 中文原因；台账为空。停止后 `lsof :8000` 无监听 | 无；存储容器未动，工作区仍在 `dev`，保留未提交改动 |
+| 2026-12-02 15:51 | 按用户要求停止开发前后端并关闭桌面预览 | 已确认 5173、8000 无监听，工作区仍在 `dev` | 未停止存储容器，保留未提交改动 |
+| 2026-12-02 15:19 | 在 `dev` 启动前后端，打开桌面预览 | 5173 首页、8000 `/api/v1/health`、5173 后端代理均 HTTP 200。存储健康检查为 `degraded`：数据库和 Milvus 正常，嵌入服务未就绪 | Hermes 后台保留 5173 Vite 和 8000 Uvicorn（热重载），预览已显示 `/welcome` |
 | 2026-12-02 14:12 前后 | 复用已在运行的前后端（8000 无 `--reload`、5173 Vite，均为今日 14:09 启动）；Docker 未运行时 `open -a Docker` 后 `make storage-up` | 8000 `/health` 200；5173 首页、`/memory`、`/api/v1/health`、`/api/v1/odds` 200；`make storage-check` 全部通过；`/health/storage` 由 `degraded` 转 `ok`（`database` 0002 head、`milvus` 两别名 `*_v1`、`dim=1024`、`embedding` 未加载）；`/api/v1/memory` 返回 5 个父块 | 四个存储容器、8000 后端、5173 Vite 仍在运行；已用默认浏览器打开 5173 |
 | 2026-11-16 23:10 前后 | P2 验证：`make storage-up`（容器已在运行）；日常库 `doghunt` 跑迁移往返，留在 `0001`；临时起后端 8010 两次（中间 `docker compose stop postgres` 再 `start`）；集成测试建删 `doghunt_test` | 8010 已停；5432、19530、9091 正常，`make storage-check` 通过；8000 上另一会话的 `--reload` 后端自动加载了新代码 | 四个容器仍在运行；日常库只有 `alembic_version` 一张表 |
 | 2026-11-16 22:21 前后 | 存储容器原地升级到 Milvus v2.5.27、etcd v3.5.18，并做一次重启验证 | 127.0.0.1:5432、19530、9091；`make storage-check` 全部通过 | 四个容器仍在运行，库和 Milvus 都是空的 |

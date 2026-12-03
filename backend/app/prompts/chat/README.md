@@ -9,16 +9,16 @@
 | 顺序 | 模块 | 当前版本 | 内容 |
 | --- | --- | --- | --- |
 | 1 | role | `chat_role_v1` | 角色与能力边界 |
-| 2 | sources | `chat_sources_v6` | 来源分级、采集时间和冲突处理 |
-| 3 | odds | `chat_odds_v11` | 选场、平台、时效及卡片字段，区分净胜分、让分点和总分线 |
+| 2 | sources | `chat_sources_v7` | 数据等级只用于内部取舍；冲突与缺失用自然语言说明，不写来源 |
+| 3 | odds | `chat_odds_v12` | 选场、平台与卡片字段，区分净胜分、让分点和总分线；报价不写采集时间 |
 | 4 | method | `chat_method_v9` | 按服务端分析卡解释。新资料和假设另写有条件的判断 |
-| 5 | output | `chat_output_v7` | 结论置顶，按玩法引用依据、预计范围和把握原因 |
+| 5 | output | `chat_output_v8` | 结论置顶，因素表三列（因素｜支持哪边｜与共识的差），不标资料来源 |
 
 另有一个**可选附加块**，不进静态拼装，只在用到该能力时追加：
 
 | 附加块 | 当前版本 | 内容 |
 | --- | --- | --- |
-| agent | `chat_agent_v2` | Agent 模式的工具使用规则，含受限联网的四类事实与来源分级；`{max_calls}`、`{max_web_calls}` 由后端按配置替换 |
+| agent | `chat_agent_v3` | Agent 模式的工具使用规则，含受限联网的四类事实（结果只用于判断，不写来源）；`{max_calls}`、`{max_web_calls}` 由后端按配置替换 |
 
 版本文件放在 `modules/{模块}/`，例如 `modules/method/chat_method_v8.md`。拼装：五个静态模块按上表顺序用空行连接，再由 `service.py` 追加当前北京时间、快照说明和 `<saved_odds_snapshot>`。Agent 模式另在静态提示词后追加附加块（`agent.py` 读取，不参与静态哈希）。时间和快照不进静态哈希。后端进程只读一次文件，改完要重启后端。
 
@@ -43,5 +43,5 @@
 cd backend
 .venv/bin/python -m app.services.chat.prompt check
 # 改了附加块（modules/agent/）时，除了 --active 还要切换附加块：
-.venv/bin/python -m app.services.chat.prompt lock --active chat_role_v1 chat_sources_v6 chat_odds_v11 chat_method_v9 chat_output_v7 --addon agent=chat_agent_v2
+.venv/bin/python -m app.services.chat.prompt lock --active chat_role_v1 chat_sources_v7 chat_odds_v12 chat_method_v9 chat_output_v8 --addon agent=chat_agent_v3
 ```

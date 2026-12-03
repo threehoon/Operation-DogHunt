@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue'
 import { traceOf } from '@/api/client'
-import { getSpreadPilot } from '@/api/spreadPilot'
+import { getSpreadPilot, settleSpreadPilotGame } from '@/api/spreadPilot'
 import EmptyState from '@/components/common/EmptyState.vue'
 import TraceLink from '@/components/logs/TraceLink.vue'
 import { dateTime, signed, team } from '@/components/odds/format'
 import { percent, STATE_LABEL, STATE_TONE } from './labels'
 import RecordDrawer from './RecordDrawer.vue'
+import SpreadPilotCandidates from './SpreadPilotCandidates.vue'
 import type { SpreadPilotLedger, SpreadPilotPlanGame, SpreadPilotPrediction, SpreadPilotRecord } from '@/types/spreadPilot'
 
 const SAMPLE_LABEL = { official: '正式样本', unplanned: '清单外 · 诊断', time_conflict: '时间冲突 · 诊断' } as const
@@ -23,6 +24,8 @@ const loading = ref(true)
 const error = ref<{ message: string; trace: string | null } | null>(null)
 const selected = shallowRef<SpreadPilotRecord | null>(null)
 const drawerOpen = ref(false)
+const settling = ref<string | null>(null)
+const actionNote = ref<string | null>(null)
 const summary = computed(() => ledger.value?.summary)
 const coverage = computed(() => ledger.value?.freeze_coverage)
 const rows = computed(() => {
@@ -62,6 +65,26 @@ async function load() {
   }
 }
 
+async function settle(record: SpreadPilotRecord) {
+  const eventId = record.prediction.event_id
+  settling.value = eventId
+  actionNote.value = null
+  try {
+    const status = await settleSpreadPilotGame(eventId)
+    const { home, away } = record.prediction
+    actionNote.value = {
+      settled: `${team(away)[0]} vs ${team(home)[0]} 已按最终比分结算。`,
+      already_settled: '这场之前已经结算过，结果没有改动。',
+      pending: '赛季快照里还没有这场的结果，等比赛打完后刷新赛程再结算。',
+    }[status]
+    if (status !== 'pending') await load()
+  } catch (cause) {
+    actionNote.value = cause instanceof Error ? cause.message : '结算没有写成。'
+  } finally {
+    settling.value = null
+  }
+}
+
 function inspect(record: SpreadPilotRecord) {
   selected.value = record
   drawerOpen.value = true
@@ -88,6 +111,9 @@ onMounted(load)
       </div>
       <button type="button" class="btn btn--primary" :disabled="loading" @click="load">{{ loading ? '读取中…' : '刷新台账' }}</button>
     </div>
+
+    <p v-if="actionNote" class="pilot-note" role="status">{{ actionNote }}</p>
+    <SpreadPilotCandidates @changed="load" />
 
     <EmptyState v-if="error" title="试点台账读取失败" tone="warn">
       <p role="alert">{{ error.message }} <TraceLink v-if="error.trace" :id="error.trace" /></p>
@@ -136,7 +162,12 @@ onMounted(load)
                     <small v-if="row.record.settlement.result === 'no_action'" class="record-meta">无模拟投入</small>
                     <span v-else class="tag pilot-result" :class="STATE_TONE[row.record.settlement.result]">{{ STATE_LABEL[row.record.settlement.result] }}</span>
                   </td>
-                  <td v-else><span class="tag tag--info">待结算</span></td>
+                  <td v-else>
+                    <span class="tag tag--info">待结算</span>
+                    <button type="button" class="btn btn--sm pilot-settle" :disabled="settling !== null"
+                      :aria-label="`结算 ${row.record.prediction.event_id}`"
+                      @click="settle(row.record)">{{ settling === row.record.prediction.event_id ? '结算中…' : '结算' }}</button>
+                  </td>
                   <td class="right num" :class="{ pos: (row.record.settlement?.simulated_units ?? 0) > 0, neg: (row.record.settlement?.simulated_units ?? 0) < 0 }">{{ row.record.settlement?.simulated_units == null ? '—' : signed(row.record.settlement.simulated_units) }}</td>
                   <td><button type="button" class="btn btn--sm" :aria-label="`查看记录 ${row.record.prediction.event_id}`" @click="inspect(row.record)">详情 ↗</button></td>
                 </template>
@@ -164,4 +195,6 @@ onMounted(load)
 .pilot-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
 .pilot-caption { margin: 4px 0 0; font-size: 12px; color: var(--text-3); }
 .pilot-result { margin-left: 8px; }
+.pilot-settle { margin-left: 8px; }
+.pilot-note { margin: 0 0 14px; font-size: 12px; line-height: 1.8; color: var(--text-3); }
 </style>

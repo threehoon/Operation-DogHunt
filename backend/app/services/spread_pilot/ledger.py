@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, closing
 from datetime import date, datetime, timezone
@@ -83,6 +83,16 @@ def saved_plan(path: Path, day: date, book: str, version: str) -> dict | None:
         return None
     with _connect(path) as db:
         return _load_plan(db, book, version, day.isoformat())
+
+
+def frozen_event_ids(path: Path, book: str, version: str) -> set[str]:
+    """已经锁定的场次；文件不存在说明还没有台账，按空集处理。"""
+    if not path.exists():
+        return set()
+    with _connect(path) as db:
+        rows = db.execute("SELECT event_id FROM prediction WHERE book = ? AND version = ?",
+                          (book, version)).fetchall()
+    return {row[0] for row in rows}
 
 
 def freeze(path: Path, prepared: dict, clock: Callable[[], datetime]) -> dict:
@@ -189,16 +199,21 @@ def dashboard(path: Path, book: str, version: str) -> dict:
         planned += verdict["counts"]["planned"]
     records = []
     official = []
+    diagnostic = Counter()
     for record, settlement in sorted(rows, key=lambda row: timestamp(row[0]["starts_at"]), reverse=True):
         status = sample_status(plans.get(record["game_day"]), record)
         if status == "official":
             official.append((record, settlement))
+        else:
+            diagnostic[status] += 1
         records.append({"sample_status": status, "prediction": record, "settlement": settlement})
     frozen = len(official)
     return {"book": book, "method_version": version, "records": records, "days": days,
             "summary": summarize(official, book, version),
             "freeze_coverage": {"planned": planned, "frozen": frozen,
-                                "rate": round(frozen / planned, 4) if planned else None}}
+                                "rate": round(frozen / planned, 4) if planned else None},
+            "diagnostics": {"unplanned": diagnostic["unplanned"],
+                            "time_conflict": diagnostic["time_conflict"]}}
 
 
 def plan_day(path: Path, snapshot: Snapshot, day: date, book: str, version: str,

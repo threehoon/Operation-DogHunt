@@ -1,13 +1,13 @@
 {
   "active": [
     "chat_role_v1",
-    "chat_sources_v6",
-    "chat_odds_v11",
+    "chat_sources_v7",
+    "chat_odds_v12",
     "chat_method_v9",
-    "chat_output_v7"
+    "chat_output_v8"
   ],
   "addons": {
-    "agent": "chat_agent_v2"
+    "agent": "chat_agent_v3"
   },
   "files": {
     "chat_agent_v1": {
@@ -17,6 +17,10 @@
     "chat_agent_v2": {
       "sha256": "a811c2fef3076b5be0f046e47a118950433154365452fda7a2f3d2fc9ac53f6e",
       "chars": 610
+    },
+    "chat_agent_v3": {
+      "sha256": "d380b4d8ef7ada59fde9fd5d2f3268b67894368fff41956fe04b58affb2c601d",
+      "chars": 611
     },
     "chat_method_v1": {
       "sha256": "3859398df22f1515c7b9ae5c1abebdc6cd36d572a7ba14c3625ecdd533c867a5",
@@ -65,6 +69,10 @@
     "chat_odds_v11": {
       "sha256": "ec17560b9690ea237926de9b611d0824c7bd1eddeedc88078d61fc6da7875ddd",
       "chars": 1333
+    },
+    "chat_odds_v12": {
+      "sha256": "53152da98377fff8d900bacdc790348cebdea692028b387d3d4424194cacd36e",
+      "chars": 1386
     },
     "chat_odds_v2": {
       "sha256": "1765730c38c1fa1646b81f23581b9670301a20d9cc86048e82299706189ccee4",
@@ -126,6 +134,10 @@
       "sha256": "fc5b5e2ccf14525c36d4b6032ad23d2aa68e4a342b53b7716e57f9260db26383",
       "chars": 407
     },
+    "chat_output_v8": {
+      "sha256": "c5405b50847c31fda0b2f9fa142f99a6624ead4a8eeec7166ed4a991a4bf1b59",
+      "chars": 417
+    },
     "chat_role_v1": {
       "sha256": "c65aab4c4950e9a5a65af469c519d43dfc1e3e4fe2d65bb953fbdd4b7e676ec6",
       "chars": 246
@@ -153,8 +165,12 @@
     "chat_sources_v6": {
       "sha256": "d4bb41884d9314bd36a40cddc0571bb326be0c9ccb9ce88fbade720aa8ce5611",
       "chars": 398
+    },
+    "chat_sources_v7": {
+      "sha256": "b27e6c1a20f40fbe162402827f0638a539087655020ddb0895efd6e7c7b90661",
+      "chars": 314
     }
   },
-  "static_sha256": "a77d1d04cb67ba8dcb81ea9cf77487da4b1f9ffc119af259fecea956ca7b9f18",
-  "static_chars": 2699
+  "static_sha256": "88b4045f764b4b89826a929354e1c1899ac9400b02af8d6765a4fc8835693c5c",
+  "static_chars": 2678
 }
