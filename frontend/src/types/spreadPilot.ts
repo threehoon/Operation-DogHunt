@@ -76,7 +76,11 @@ interface SpreadPilotSummary {
   simulation: { units_per_lean: number; net_units: number | null; return_on_staked_units: number | null }
 }
 
+export type SpreadPilotScoreStatus = 'before_tipoff' | 'no_recent_snapshot' | 'awaiting_final' | 'ready' | 'needs_review'
+
 export interface SpreadPilotLedger {
+  score_status?: Record<string, SpreadPilotScoreStatus>
+  score_snapshot_at?: string | null
   book: string
   method_version: string
   records: SpreadPilotRecord[]
@@ -107,6 +111,7 @@ export interface SpreadPilotCandidate {
   estimate: SpreadPilotPrediction['estimate']
   quote: SpreadPilotPrediction['quote']
   decision: SpreadPilotPrediction['decision'] | null
+  sources?: SpreadPilotPrediction['sources']
 }
 
 export interface SpreadPilotCandidates {
@@ -116,11 +121,14 @@ export interface SpreadPilotCandidates {
   today: string
   odds_day: string | null
   season_day: string | null
+  season_through: string | null
+  plan_blocked: string | null
+  plan_blocked_text: string | null
   odds: SpreadPilotSource | null
   season: SpreadPilotSource | null
   reasons: string[]
   reasons_text: string[]
-  /** 今天的清单是否已保存；没保存就锁，记录会落成清单外样本。 */
+  /** 今天的清单是否已保存；网页只允许在保存清单后锁定。 */
   plan_saved: boolean
   events: SpreadPilotCandidate[]
 }

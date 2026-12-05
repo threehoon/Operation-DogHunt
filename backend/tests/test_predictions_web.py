@@ -118,6 +118,19 @@ class IssueTests(PilotWebTests):
 
 
 class CandidateTests(PilotWebTests):
+    def test_the_plan_preflight_distinguishes_old_schedule_and_missed_deadline(self):
+        early = CUTOFF - timedelta(minutes=20)
+        self.save_season(season(at=early, through="2026-11-20"), name="old-schedule")
+        old = self.candidates(early)
+        self.assertEqual(old["season_through"], "2026-11-20")
+        self.assertEqual(old["plan_blocked"], "plan_schedule_missing")
+        self.save_season(season(at=early + timedelta(minutes=1), through=DAY,
+                                games=history() + [game(status=TIP.isoformat())]), name="today-schedule")
+        before = self.candidates(early + timedelta(minutes=1))
+        self.assertEqual(before["season_through"], DAY)
+        self.assertIsNone(before["plan_blocked"])
+        self.assertEqual(self.candidates(CUTOFF)["plan_blocked"], "plan_window_closed")
+
     def test_a_game_in_the_lock_window_is_ready(self):
         self.save_pair()
         self.save_plan()
@@ -185,6 +198,102 @@ class CandidateTests(PilotWebTests):
 
 
 class WriteTests(PilotWebTests):
+    def assert_archive_freeze(self, now, original_odds, original_season):
+        row, = self.candidates(now)["events"]
+        self.assertEqual(row["phase"], "ready")
+        self.assertEqual(row["quote"]["home_handicap"], -3.5)
+        record = web.freeze(self.db, BOOK, EVENT, now, odds_root=self.odds_root, season_root=self.season_root,
+                            expected_sources=(original_odds.sha256, original_season.sha256))
+        self.assertEqual(record["score_game_id"], 999)
+        stored, = ledger.dashboard(self.db, BOOK, VERSION)["records"]
+        self.assertEqual(stored["sample_status"], "official")
+        self.assertEqual(stored["prediction"]["quote"], row["quote"])
+
+    def test_archive_ignores_late_id_change_without_moving_the_saved_cutoff(self):
+        planned_tip = TIP - timedelta(minutes=10)
+        original_season = self.save_season(season(at=CUTOFF - timedelta(minutes=35), through=DAY,
+                                                  games=history() + [game(status=planned_tip.isoformat())]))
+        web.save_plan(self.db, BOOK, date.fromisoformat(DAY), CUTOFF - timedelta(minutes=30),
+                      season_root=self.season_root)
+        original_odds = self.save_odds(odds(at=CUTOFF - timedelta(minutes=18)))
+        self.save_season(season(at=CUTOFF - timedelta(minutes=6), games=history() + [game(game_id=1000)]),
+                         name="late-id")
+        self.save_odds(odds(at=CUTOFF - timedelta(minutes=2), home_handicap=-9.5), name="late-odds")
+        self.assert_archive_freeze(CUTOFF + timedelta(minutes=1), original_odds, original_season)
+
+    def test_archive_skips_incomplete_or_wrong_season_snapshot(self):
+        self.save_plan()
+        original_odds = self.save_odds()
+        original_season = self.save_season(season(at=CAPTURE), name="confirmed")
+        self.save_season(season(at=CUTOFF - timedelta(minutes=2), games=history()), name="missing-game")
+        self.save_season({**season(at=CUTOFF - timedelta(minutes=1)), "season_type": "postseason"},
+                         name="wrong-season")
+        self.save_odds(odds(at=CUTOFF + timedelta(minutes=1), home_handicap=-9.5), name="late-odds")
+        self.assert_archive_freeze(CUTOFF + timedelta(minutes=2), original_odds, original_season)
+
+    def test_archive_keeps_a_same_day_quote_after_latest_tipoff_moves_later(self):
+        self.save_plan()
+        original_odds = self.save_odds()
+        original_season = self.save_season(season(at=CAPTURE), name="confirmed")
+        latest = odds(at=CUTOFF + timedelta(minutes=2), home_handicap=-9.5)
+        latest["raw_events"][0]["commence_time"] = (TIP + timedelta(minutes=5)).isoformat()
+        self.save_odds(latest, name="tipoff-edit")
+        self.assert_archive_freeze(CUTOFF + timedelta(minutes=3), original_odds, original_season)
+
+    def test_archive_refuses_a_pregame_score_identity_conflict(self):
+        self.save_plan()
+        self.save_odds()
+        self.save_season(season(at=CUTOFF - timedelta(minutes=1), games=history() + [game(game_id=1000)]),
+                         name="conflicting-id")
+        row, = self.candidates()["events"]
+        self.assertEqual(row["phase"], "blocked")
+        with self.assertRaises(LookupError):
+            web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+        self.assertEqual(ledger.dashboard(self.db, BOOK, VERSION)["records"], [])
+
+    def test_archive_refuses_a_known_game_moved_to_another_day(self):
+        self.assert_conflicting_schedule_cannot_lock(game(day="2026-11-22"))
+
+    def test_archive_refuses_a_known_game_with_teams_reversed(self):
+        self.assert_conflicting_schedule_cannot_lock(game(home=AWAY, away=HOME))
+
+    def assert_conflicting_schedule_cannot_lock(self, revised_game):
+        self.save_plan()
+        self.save_odds()
+        self.assertEqual(self.candidates()["events"][0]["phase"], "ready")
+        self.save_season(season(at=CUTOFF - timedelta(minutes=1), games=history() + [revised_game]),
+                         name="changed-schedule")
+        row, = self.candidates()["events"]
+        self.assertEqual(row["phase"], "blocked")
+        with self.assertRaises(LookupError):
+            web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+        self.assertEqual(ledger.dashboard(self.db, BOOK, VERSION)["records"], [])
+
+    def test_an_older_review_cannot_silently_lock_a_different_quote(self):
+        original = self.save_odds()
+        plan = self.save_plan()
+        self.save_odds(odds(at=CUTOFF - timedelta(minutes=4), home_handicap=-8.5), name="new-pregame")
+        with self.assertRaisesRegex(LookupError, "candidate_sources_changed"):
+            web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root,
+                       expected_sources=(original.sha256, plan["source"]["sha256"]))
+        self.assertEqual(ledger.dashboard(self.db, BOOK, VERSION)["records"], [])
+
+    def test_refresh_after_cutoff_keeps_the_pregame_quote_and_scores(self):
+        original = self.save_odds()
+        plan = self.save_plan()
+        self.save_odds(odds(at=CUTOFF + timedelta(minutes=1), home_handicap=-9.5), name="late-odds")
+        self.save_season(season(at=CUTOFF + timedelta(minutes=2)), name="late-season")
+        now = CUTOFF + timedelta(minutes=5)
+        row = self.candidates(now)["events"][0]
+        self.assertEqual(row["phase"], "ready")
+        self.assertEqual(row["quote"]["home_handicap"], -3.5)
+        record = web.freeze(self.db, BOOK, EVENT, now, odds_root=self.odds_root, season_root=self.season_root)
+        self.assertEqual(record["sources"]["odds"]["sha256"], original.sha256)
+        self.assertEqual(record["sources"]["season"]["sha256"], plan["source"]["sha256"])
+        stored = ledger.dashboard(self.db, BOOK, VERSION)["records"]
+        self.assertEqual(stored[0]["sample_status"], "official")
+        self.assertEqual(stored[0]["prediction"]["quote"], row["quote"])
+
     def test_freeze_writes_once_and_refuses_a_duplicate(self):
         self.save_pair()
         self.save_plan()
@@ -240,7 +349,25 @@ class WriteTests(PilotWebTests):
         with self.assertRaises(LookupError) as caught:
             web.settle(self.db, BOOK, EVENT, TIP, season_root=self.season_root)
         self.assertEqual(str(caught.exception), "score_not_ready")
-        self.assertIn("更新赛程", web.explain(["score_not_ready"]))
+        self.assertIn("更新盘口", web.explain(["score_not_ready"]))
+        self.assertIn("刷新台账", web.explain(["score_not_ready"]))
+
+    def test_readiness_follows_the_saved_score_without_settling(self):
+        self.save_pair()
+        self.save_plan()
+        web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+        def records():
+            return ledger.dashboard(self.db, BOOK, VERSION)["records"]
+        self.assertEqual(web.settlement_readiness(records(), AFTER, season_root=self.season_root)["score_status"],
+                         {EVENT: "no_recent_snapshot"})
+        self.save_season(season(at=AFTER), name="no-final")
+        self.assertEqual(web.settlement_readiness(records(), AFTER, season_root=self.season_root)["score_status"],
+                         {EVENT: "awaiting_final"})
+        now = AFTER + timedelta(minutes=1)
+        self.save_season(season(at=now, games=history() + [game(scores=(108, 102))]), name="has-final")
+        self.assertEqual(web.settlement_readiness(records(), now, season_root=self.season_root)["score_status"],
+                         {EVENT: "ready"})
+        self.assertIsNone(records()[0]["settlement"])
 
     def test_settle_is_pending_until_the_result_is_in_the_snapshot(self):
         self.save_pair()

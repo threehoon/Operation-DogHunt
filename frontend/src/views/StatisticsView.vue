@@ -45,8 +45,6 @@ const weeks = computed(() => groupSummaries(records.value, record => {
 <template>
   <section class="page statistics-page">
     <header class="page-head"><div><p class="overline"><b>04</b>三号工位</p><h1 class="page-title">效果统计</h1><p class="page-sub">把每一次判断放回整体，观察表现与波动。</p></div><RouterLink class="btn" :to="showingDemo ? { path: '/records', query: { demo: '1' } } : '/records'">查看试点台账 ↗</RouterLink></header>
-    <ConfidenceCalibration />
-    <ChatUsage />
     <template v-if="showingDemo">
       <p class="demo-entry"><RouterLink class="btn" to="/statistics">回到真实数据</RouterLink><span>下面是演示数据。</span></p>
       <DemoRibbon reason="所有指标由演示记录计算，不能代表真实策略表现。" />
@@ -68,13 +66,17 @@ const weeks = computed(() => groupSummaries(records.value, record => {
       </template>
     </template>
     <template v-else>
+      <h2 class="section-title pilot-title">全场让分试点 · 正式台账</h2>
       <SpreadPilotScore />
       <p class="demo-entry"><button type="button" class="btn" @click="openDemo">查看演示数据</button><span>演示数字由固定种子生成，只用来先看界面。</span></p>
     </template>
+    <ConfidenceCalibration />
+    <ChatUsage />
   </section>
 </template>
 
 <style scoped>
+.pilot-title { margin-bottom: 12px; }
 .scope-note { margin: 0 0 18px; font-size: 12px; line-height: 1.8; color: var(--text-3); }
 .demo-entry { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 0; font-size: 12px; color: var(--text-3); }
 

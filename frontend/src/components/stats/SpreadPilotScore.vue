@@ -42,13 +42,13 @@ onMounted(load)
     <template #actions><button type="button" class="btn" @click="load">重试</button></template>
   </EmptyState>
   <EmptyState v-else-if="loading" title="正在读取试点战绩"><p role="status">正在读全场让分试点的锁定与结算记录。</p></EmptyState>
-  <EmptyState v-else-if="ledger && summary && !settled" title="试点台账还没有可统计的战绩">
-    <p>台账里现在有 {{ summary.counts.locked }} 场锁定记录，还没结算出结果。锁定和结算都在<RouterLink to="/records">预测记录</RouterLink>页完成。</p>
-    <p class="score-hint">想先看界面效果，可以打开演示数据；演示数字由固定种子生成，不代表真实表现。</p>
-    <template #actions><RouterLink class="btn btn--primary" to="/records">去记录页锁定比赛</RouterLink></template>
-  </EmptyState>
   <template v-else-if="ledger && summary && coverage">
-    <div class="metrics">
+    <EmptyState v-if="!settled" title="试点台账还没有可统计的战绩">
+      <p>台账里有 {{ summary.counts.locked }} 场正式锁定，还没结算出结果。锁定和结算都在<RouterLink to="/records">预测记录</RouterLink>页完成。</p>
+      <p class="score-hint">演示数据只用于看界面，不代表真实表现。</p>
+      <template #actions><RouterLink class="btn btn--primary" to="/records">去预测记录页</RouterLink></template>
+    </EmptyState>
+    <div class="metrics" :class="{ 'metrics--pending': !settled }">
       <article class="panel panel-pad">
         <span class="label">方向胜率</span>
         <strong class="num-display">{{ percent(summary.direction.win_rate_excluding_pushes) }}</strong>
@@ -78,7 +78,7 @@ onMounted(load)
       正式样本 {{ settled }} 场已结算 · {{ summary.counts.pending }} 场待结算 · 观测到有方向 {{ summary.counts.lean }} 场（占锁定 {{ percent(summary.direction.lean_coverage_of_locked) }}）。
       <RouterLink to="/records">查看台账明细 ↗</RouterLink>
     </p>
-    <p v-if="settled < 40" class="alert alert--warn score-warning">已结算样本还不到 40 场，比例容易上下跳；先按锁定流程攒样本，再据此改方法。</p>
+    <p v-if="settled > 0 && settled < 40" class="alert alert--warn score-warning">已结算样本还不到 40 场，比例容易上下跳；先按锁定流程攒样本，再据此改方法。</p>
   </template>
 </template>
 
@@ -89,6 +89,7 @@ onMounted(load)
 .score-warning { margin-top: 12px; }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--radius-lg); background: linear-gradient(180deg, rgba(17, 25, 32, .86), rgba(11, 16, 21, .86)); box-shadow: inset 0 1px 0 rgba(200, 232, 238, .045); }
 .metrics article.panel { min-width: 0; padding: 20px 22px 18px; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: none; box-shadow: none; }
+.metrics--pending { margin-top: 14px; }
 .metrics article.panel:first-child { border-left: 0; }
 .metrics strong { display: block; margin: 22px 0 20px; font-size: clamp(26px, 2.6vw, 34px); line-height: 1; }
 .metrics p { margin: 0 0 4px; font-size: 12px; color: var(--text-2); }

@@ -1,8 +1,8 @@
-import type { SpreadPilotCandidates, SpreadPilotLedger, SpreadPilotPlan } from '@/types/spreadPilot'
+import type { SpreadPilotCandidates, SpreadPilotLedger, SpreadPilotPlan, SpreadPilotSource } from '@/types/spreadPilot'
 import { getJson, postJson } from './client'
 
-export async function getSpreadPilot(): Promise<SpreadPilotLedger> {
-  const data = await getJson('/predictions/spread-pilot')
+export async function getSpreadPilot(includeScoreStatus = false): Promise<SpreadPilotLedger> {
+  const data = await getJson(includeScoreStatus ? '/predictions/spread-pilot?include_score_status=true' : '/predictions/spread-pilot')
   if (!data || typeof data !== 'object' || !('book' in data) || typeof data.book !== 'string'
     || !('method_version' in data) || typeof data.method_version !== 'string'
     || !('records' in data) || !Array.isArray(data.records)
@@ -33,8 +33,10 @@ export async function saveSpreadPilotPlan(day: string): Promise<SpreadPilotPlan>
   return data as SpreadPilotPlan
 }
 
-export async function freezeSpreadPilotGame(eventId: string): Promise<void> {
-  await postJson(`/predictions/spread-pilot/games/${encodeURIComponent(eventId)}/freeze`, {}, 15000, '锁定超时，请刷新台账确认是否已经写进去。')
+export async function freezeSpreadPilotGame(eventId: string, odds: SpreadPilotSource, season: SpreadPilotSource): Promise<void> {
+  await postJson(`/predictions/spread-pilot/games/${encodeURIComponent(eventId)}/freeze`, {
+    expected_sources: { odds_sha256: odds.sha256, season_sha256: season.sha256 },
+  }, 15000, '锁定超时，请刷新台账确认是否已经写进去。')
 }
 
 export async function settleSpreadPilotGame(eventId: string): Promise<'settled' | 'already_settled' | 'pending'> {

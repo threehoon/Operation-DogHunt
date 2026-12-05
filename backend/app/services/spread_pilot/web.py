@@ -1,7 +1,7 @@
 """全场让分试点：网页侧的候选清单与三个写入动作。
 
 规则本身（估计、判断、锁定资格、结算）全部留在 method/prediction/ledger，
-这里只负责按「最新快照 + 账本」把它们端给网页，并把机器可读的阻塞原因
+这里只负责按「本地快照档案 + 账本」把它们端给网页，并把机器可读的阻塞原因
 翻成一句用户能看懂的中文。
 """
 
@@ -13,8 +13,10 @@ from app.integrations.odds import PROJECT_ROOT
 
 from . import ledger
 from .method import CUTOFF, LOCK_WINDOW, QUOTE_WINDOW, VERSION
+from .planning import PlanUnavailable, build_plan, effective_tipoff
 from .prediction import prepare, prospective_issues
-from .snapshots import Snapshot, eastern_day, find_event, list_events, load_snapshot, timestamp
+from .settlement import resolve
+from .snapshots import Snapshot, eastern_day, final_scores, find_event, list_events, load_snapshot, same_match, season_games, timestamp
 
 LOCK_CLOSES = CUTOFF - LOCK_WINDOW  # 开赛前 45 分钟：锁定窗口关闭
 
@@ -26,17 +28,20 @@ BLOCKED_TEXT = {
     "season_capture_missing": "赛程快照未在分析截止前完成",
     "game_not_confirmed": "赛程快照没确认这场是常规赛",
     "no_saved_odds_snapshot": "还没有保存过盘口快照，先去比赛页更新盘口",
-    "no_saved_season_snapshot": "还没有保存过赛程快照，先去比赛页更新赛程",
+    "no_saved_season_snapshot": "还没有保存过赛程快照。可到比赛页更新盘口，等后台赛程保存后再刷新。",
     "event_unavailable": "这一场在盘口快照里读不出来",
-    "sources_stale": "最新快照已经晚于这场开赛前 60 分钟的分析截止，先去比赛页更新盘口或赛程",
+    "sources_stale": "没有可用于这场的赛前快照。截止后再更新盘口也不能补采；请核对已保存的快照。",
+    "candidate_sources_changed": "候选所用的快照已变化，未锁定。请刷新候选，核对盘口后再锁定。",
     "plan_missing": "今天还没保存清单，先点「保存今日清单」再锁定；同一天锁定后就补不回来了",
     "already_frozen": "这场已经锁定过了，原记录没有改动",
-    "plan_not_available": "今天还不能保存清单：赛程快照没覆盖今天，或第一场已进锁定窗口",
+    "plan_not_available": "今天还不能保存清单：赛程不完整或无法确认比赛日期、开赛时间。",
+    "plan_schedule_missing": "赛程快照尚未覆盖今天（美东）或缺少有效采集时间。可到比赛页更新盘口，等后台赛程保存后再刷新候选。",
+    "plan_window_closed": "已有比赛进入锁定窗口，今天不能再补建清单。",
     "plan_already_saved": "这个比赛日已经有清单了，原清单没有改动",
     "plan_after_freeze": "这一天已经锁定过比赛，按规则不能再补建清单；清单外的记录只作诊断",
     "no_ledger": "还没有台账，先锁定一场比赛",
     "not_frozen": "这一场还没有锁定记录，先锁定再等赛后结算",
-    "score_not_ready": "赛程快照还没覆盖到这场的结果，先去比赛页更新赛程",
+    "score_not_ready": "本地还没有这场可用于结算的赛后比分快照。到比赛页更新盘口会在后台取比分，更新后再刷新台账。",
     "settle_refused": "这一场现在还不能结算",
 }
 
@@ -48,24 +53,88 @@ def explain(codes: list[str]) -> str:
     return "；".join(BLOCKED_TEXT.get(code, code) for code in codes)
 
 
-def _newest(paths, loader):
-    newest: Snapshot | None = None
-    for path in sorted(paths):
+def _snapshots(root: Path, filename: str) -> list[Snapshot]:
+    snapshots = []
+    for path in sorted(root.glob(f"*/{filename}")):
         try:
-            snapshot = loader(path)
+            snapshots.append(load_snapshot(path))
         except (OSError, ValueError, TypeError, KeyError):
             continue
-        if newest is None or snapshot.observed > newest.observed:
-            newest = snapshot
-    return newest
+    return sorted(snapshots, key=lambda snapshot: snapshot.observed, reverse=True)
 
 
-def latest_odds_snapshot(root: Path | None = None) -> Snapshot | None:
-    return _newest((root or PROJECT_ROOT / "data" / "odds").glob("*/snapshot.json"), load_snapshot)
+def _odds_snapshots(root: Path | None) -> list[Snapshot]:
+    return _snapshots(root or PROJECT_ROOT / "data" / "odds", "snapshot.json")
+
+
+def _season_snapshots(root: Path | None) -> list[Snapshot]:
+    return _snapshots(root or PROJECT_ROOT / "data" / "season", "season.json")
 
 
 def latest_season_snapshot(root: Path | None = None) -> Snapshot | None:
-    return _newest((root or PROJECT_ROOT / "data" / "season").glob("*/season.json"), load_snapshot)
+    return next(iter(_season_snapshots(root)), None)
+
+
+def _identity(event: dict) -> tuple[str, str, datetime]:
+    return event["home_team"], event["away_team"], timestamp(event.get("commence_time"))
+
+
+def _pregame_season(seasons: list[Snapshot], day: date, home: str, away: str,
+                    as_of: datetime, planned: dict | None) -> Snapshot | None:
+    day_text = day.isoformat()
+    pinned_id = planned["score_game_id"] if planned is not None else None
+    for season in seasons:
+        if season.observed > as_of or season.completed_at is None:
+            continue
+        try:
+            games = season_games(season, day)
+        except ValueError:
+            continue  # Not a usable regular-season snapshot for this day.
+        match = same_match(games, day_text, home, away)
+        if pinned_id is not None:
+            pinned = next((game for game in games if game["id"] == pinned_id), None)
+            if (pinned is not None and pinned is not match) or (match is not None and match["id"] != pinned_id):
+                raise ValueError("pregame score snapshot conflicts with the scheduled game identity")
+        if match is None:
+            continue  # Incomplete source; an earlier snapshot may confirm the game.
+        if final_scores(match) is not None:
+            raise ValueError("pregame score snapshot already marks the scheduled game final")
+        return season
+    return None
+
+
+def _prepare_candidate(odds: list[Snapshot], seasons: list[Snapshot], event_id: str,
+                       book: str, now: datetime, plan: dict | None) -> dict:
+    # The latest listing must still identify the same contest. A later scheduled
+    # tipoff on that listing must not invalidate an earlier legal capture.
+    home, away, latest_start = _identity(find_event(odds[0], event_id))
+    day = eastern_day(latest_start)
+    planned = next((game for game in (plan["games"] if plan else [])
+                    if (game["home"], game["away"]) == (home, away)), None)
+    latest_cutoff = effective_tipoff(planned, latest_start) - CUTOFF
+    for snapshot in odds:
+        if snapshot.completed_at is None or snapshot.observed > min(latest_cutoff, now):
+            continue
+        try:
+            old_home, old_away, old_start = _identity(find_event(snapshot, event_id))
+        except ValueError:
+            continue
+        if (old_home, old_away, eastern_day(old_start)) != (home, away, day):
+            continue
+        cutoff = effective_tipoff(planned, old_start) - CUTOFF
+        if cutoff > latest_cutoff or not cutoff - QUOTE_WINDOW <= snapshot.observed <= cutoff:
+            continue
+        season = _pregame_season(seasons, day, home, away, min(cutoff, now), planned)
+        if season is not None:
+            return prepare(snapshot, season, event_id, book, now, plan=plan)
+
+    # Keep the timing/source diagnostics, but never let the fallback bypass a
+    # pinned ID or its earlier cutoff just because a snapshot lacks that game.
+    season = _pregame_season(seasons, day, home, away, min(latest_cutoff, now), planned)
+    prepared = prepare(odds[0], season, event_id, book, now, plan=plan)
+    if timestamp(prepared["cutoff_at"]) != latest_cutoff:
+        raise ValueError("unable to confirm the cutoff from the saved day plan")
+    return prepared
 
 
 def _phase(prepared: dict, now: datetime, issues: list[str]) -> str:
@@ -99,9 +168,24 @@ def _window(starts_at: datetime) -> dict:
 def candidates(ledger_path: Path, book: str, now: datetime, *,
                odds_root: Path | None = None, season_root: Path | None = None) -> dict:
     """按最新盘口快照列出今日可锁定/已锁定/还早/已错过的比赛。"""
-    odds = latest_odds_snapshot(odds_root)
-    season = latest_season_snapshot(season_root)
+    odds_archive = _odds_snapshots(odds_root)
+    season_archive = _season_snapshots(season_root)
+    odds = next(iter(odds_archive), None)
+    season = next(iter(season_archive), None)
     today = eastern_day(now)
+    today_plan = ledger.saved_plan(ledger_path, today, book, VERSION)
+    plan_blocked = None
+    if today_plan is None:
+        if season is None:
+            plan_blocked = "no_saved_season_snapshot"
+        else:
+            try:
+                build_plan(season, today, book, VERSION, now)
+            except PlanUnavailable as exc:
+                plan_blocked = exc.reason
+            except ValueError:
+                plan_blocked = "plan_not_available"
+    through = season.data.get("through") if season is not None else None
     payload = {
         "book": book,
         "method_version": VERSION,
@@ -111,7 +195,10 @@ def candidates(ledger_path: Path, book: str, now: datetime, *,
         "season": season.reference() if season is not None else None,
         "odds_day": eastern_day(odds.observed).isoformat() if odds is not None else None,
         "season_day": eastern_day(season.observed).isoformat() if season is not None else None,
-        "plan_saved": False,
+        "season_through": through if isinstance(through, str) else None,
+        "plan_saved": today_plan is not None,
+        "plan_blocked": plan_blocked,
+        "plan_blocked_text": BLOCKED_TEXT[plan_blocked] if plan_blocked else None,
         "reasons": [],
         "reasons_text": [],
         "events": [],
@@ -125,7 +212,7 @@ def candidates(ledger_path: Path, book: str, now: datetime, *,
         return payload
 
     frozen = ledger.frozen_event_ids(ledger_path, book, VERSION)
-    plans: dict[date, dict | None] = {}
+    plans: dict[date, dict | None] = {today: today_plan}
 
     def plan_for(day: date) -> dict | None:
         if day not in plans:
@@ -141,14 +228,14 @@ def candidates(ledger_path: Path, book: str, now: datetime, *,
         plan = plan_for(game_day)
         entry["plan_saved"] = plan is not None
         try:
-            prepared = prepare(odds, season, event["event_id"], book, now, plan=plan)
+            prepared = _prepare_candidate(odds_archive, season_archive, event["event_id"], book, now, plan)
         except ValueError:
-            # 快照比这场分析截止还新（比如开赛后刷新过盘口），这场没法按规则算：
-            # 窗口关了就报已过期，窗口内则要把人引到「更新快照」上。
+            # 没有可按截止时刻读取的快照，保留窗口和诊断，不提示截止后重采。
             prepared = None
         if prepared is None:
             entry.update(_window(starts_at))
-            entry["phase"] = "closed" if now > starts_at - LOCK_CLOSES else "blocked"
+            entry["phase"] = ("frozen" if event["event_id"] in frozen else
+                              "closed" if now > starts_at - LOCK_CLOSES else "blocked")
             if entry["phase"] == "blocked":
                 entry["blocked"] = ["sources_stale"]
                 entry["blocked_text"] = [BLOCKED_TEXT["sources_stale"]]
@@ -171,26 +258,26 @@ def candidates(ledger_path: Path, book: str, now: datetime, *,
             "estimate": prepared["estimate"],
             "quote": prepared["quote"],
             "decision": prepared["decision"],
+            "sources": prepared["sources"],
         })
         payload["events"].append(entry)
-    payload["plan_saved"] = plan_for(today) is not None
     return payload
 
 
 def freeze(ledger_path: Path, book: str, event_id: str, now: datetime, *,
-           odds_root: Path | None = None, season_root: Path | None = None) -> dict:
-    odds = latest_odds_snapshot(odds_root)
-    if odds is None:
+           odds_root: Path | None = None, season_root: Path | None = None,
+           expected_sources: tuple[str, str] | None = None) -> dict:
+    odds_archive = _odds_snapshots(odds_root)
+    if not odds_archive:
         raise LookupError("no_saved_odds_snapshot")
-    season = latest_season_snapshot(season_root)
     try:
-        event = find_event(odds, event_id)
+        event = find_event(odds_archive[0], event_id)
     except ValueError:
         raise LookupError("event_unavailable") from None
-    game_day = eastern_day(timestamp(event["commence_time"]))
+    game_day = eastern_day(timestamp(event.get("commence_time")))
     plan = ledger.saved_plan(ledger_path, game_day, book, VERSION)
     try:
-        prepared = prepare(odds, season, event_id, book, now, plan=plan)
+        prepared = _prepare_candidate(odds_archive, _season_snapshots(season_root), event_id, book, now, plan)
     except ValueError:
         raise LookupError("sources_stale") from None
     issues = prospective_issues(prepared, now)
@@ -199,12 +286,34 @@ def freeze(ledger_path: Path, book: str, event_id: str, now: datetime, *,
     if plan is None:
         # 没清单也能锁，但这条记录不算正式样本，且当天补不回清单：网页上先拦住。
         raise LookupError("plan_missing")
+    if expected_sources is not None:
+        odds_source, season_source = (prepared["sources"][key] for key in ("odds", "season"))
+        if expected_sources != (odds_source["sha256"], season_source["sha256"]):
+            raise LookupError("candidate_sources_changed")
     try:
         return ledger.freeze(ledger_path, prepared, lambda: now)
     except ValueError as exc:
         if "already frozen" in str(exc):
             raise LookupError("already_frozen") from None
         raise
+
+
+def settlement_readiness(records: list[dict], now: datetime, *, season_root: Path | None = None) -> dict:
+    pending = [row["prediction"] for row in records if row["settlement"] is None]
+    season = latest_season_snapshot(season_root) if pending else None
+    status = {}
+    for record in pending:
+        if now <= timestamp(record["starts_at"]):
+            code = "before_tipoff"
+        elif season is None or not timestamp(record["starts_at"]) < season.observed <= now:
+            code = "no_recent_snapshot"
+        else:
+            try:
+                code = "ready" if resolve(record, season, now) is not None else "awaiting_final"
+            except ValueError:
+                code = "needs_review"
+        status[record["event_id"]] = code
+    return {"score_status": status, "score_snapshot_at": season.observed.isoformat() if season else None}
 
 
 def settle(ledger_path: Path, book: str, event_id: str, now: datetime, *,
@@ -232,6 +341,8 @@ def save_plan(ledger_path: Path, book: str, day: date, now: datetime, *,
         raise LookupError("no_saved_season_snapshot")
     try:
         return ledger.plan_day(ledger_path, season, day, book, VERSION, lambda: now)
+    except PlanUnavailable as exc:
+        raise LookupError(exc.reason) from None
     except ValueError as exc:
         message = str(exc)
         if "cannot plan after" in message:

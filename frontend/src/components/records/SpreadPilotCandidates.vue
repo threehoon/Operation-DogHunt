@@ -4,7 +4,7 @@ import { traceOf } from '@/api/client'
 import { freezeSpreadPilotGame, getSpreadPilotCandidates, saveSpreadPilotPlan } from '@/api/spreadPilot'
 import EmptyState from '@/components/common/EmptyState.vue'
 import TraceLink from '@/components/logs/TraceLink.vue'
-import { clockTime, dateTime, signed, team } from '@/components/odds/format'
+import { beijingDay, clockTime, dateTime, signed, team } from '@/components/odds/format'
 import { STATE_LABEL } from './labels'
 import type { SpreadPilotCandidate, SpreadPilotCandidates } from '@/types/spreadPilot'
 
@@ -41,10 +41,12 @@ async function load() {
 }
 
 async function freeze(event: SpreadPilotCandidate) {
+  const sources = event.sources
+  if (!sources?.season || busy.value !== null || loading.value) return
   busy.value = event.event_id
   notice.value = null
   try {
-    await freezeSpreadPilotGame(event.event_id)
+    await freezeSpreadPilotGame(event.event_id, sources.odds, sources.season)
     notice.value = `已锁定 ${team(event.away)[0]} vs ${team(event.home)[0]}，日志台账已写入。`
     emit('changed')
     await load()
@@ -56,12 +58,13 @@ async function freeze(event: SpreadPilotCandidate) {
 }
 
 async function savePlan() {
-  if (!data.value) return
+  if (!data.value || data.value.plan_saved || data.value.plan_blocked || loading.value || busy.value !== null) return
+  const day = data.value.today
   busy.value = 'plan'
   notice.value = null
   try {
-    const plan = await saveSpreadPilotPlan(data.value.today)
-    notice.value = `已保存 ${data.value.today} 的清单，共 ${plan.games.length} 场；之后锁定的场次才算正式样本。`
+    const plan = await saveSpreadPilotPlan(day)
+    notice.value = `已保存 ${day} 的清单，共 ${plan.games.length} 场；之后锁定的场次才算正式样本。`
     emit('changed')
     await load()
   } catch (cause) {
@@ -69,6 +72,12 @@ async function savePlan() {
   } finally {
     busy.value = null
   }
+}
+
+function windowLabel(from: string, to: string) {
+  return beijingDay(from) === beijingDay(to)
+    ? `${clockTime(from)}–${clockTime(to)}`
+    : `${dateTime(from)}–${dateTime(to)}`
 }
 
 function margin(value: number | null | undefined) {
@@ -84,13 +93,15 @@ onMounted(load)
       <div>
         <h2 id="pilot-candidates-title" class="section-title">今日候选 <small v-if="data">{{ events.length }} 场</small></h2>
         <p v-if="data" class="candidates-caption">
-          今天（美东）{{ data.today }} · 盘口快照 {{ data.odds_day ?? '未保存' }} · 赛程快照 {{ data.season_day ?? '未保存' }}
+          <span>清单日期（美东）{{ data.today }}</span>
+          <span>赛程覆盖至（美东）{{ data.season_through ?? '未知' }}</span>
+          <span>最近盘口（北京时间）{{ data.odds ? dateTime(data.odds.capture_completed_at ?? data.odds.fetched_at) : '未保存' }}</span>
         </p>
       </div>
       <div class="candidates-actions">
         <button type="button" class="btn" :disabled="loading || !data || busy !== null" @click="load">{{ loading ? '读取中…' : '刷新候选' }}</button>
-        <button type="button" class="btn btn--primary" :disabled="!data || busy !== null" @click="savePlan">
-          {{ busy === 'plan' ? '保存中…' : '保存今日清单' }}
+        <button type="button" class="btn btn--primary" :disabled="!data || loading || busy !== null || data.plan_saved || !!data.plan_blocked" @click="savePlan">
+          {{ busy === 'plan' ? '保存中…' : data?.plan_saved ? '今日清单已保存' : '保存今日清单' }}
         </button>
       </div>
     </div>
@@ -105,17 +116,18 @@ onMounted(load)
     <template v-else-if="data">
       <p v-if="data.reasons_text.length" class="candidates-note">{{ data.reasons_text.join('；') }}</p>
       <p v-if="!data.plan_saved" class="alert alert--warn candidates-plan">
-        今天还没保存清单。先点「保存今日清单」再锁定：清单外的记录不算正式样本，而且同一天锁定之后就补不回清单了。
+        {{ data.plan_blocked_text ?? '先保存今日清单；第一场进入锁定窗口后不能补建，清单外的记录不算正式样本。' }}
       </p>
       <p v-if="data.odds_day && data.odds_day !== data.today" class="alert alert--warn candidates-stale">
-        最近一次盘口快照是 {{ data.odds_day }} 的，还不是今天。先到<RouterLink to="/matches">比赛页</RouterLink>更新盘口，今天的候选才会出现。
+        最近一次盘口快照的美东日期是 {{ data.odds_day }}。需要采集新盘口时，请在该场采集窗口到<RouterLink to="/matches">比赛页</RouterLink>更新。
       </p>
+      <p v-if="events.length" class="candidates-note">开赛及窗口时间均为北京时间。采集窗口到<RouterLink to="/matches">比赛页</RouterLink>更新盘口；锁定窗口回这里刷新候选并锁定，不用再更新盘口。<span class="narrow-tip">窄屏可左右滑动查看盘口和锁定按钮。</span></p>
       <div v-if="events.length" class="table-wrap" tabindex="0" role="region" aria-label="今日候选表">
         <table class="table">
           <thead>
             <tr>
               <th scope="col">比赛 / 开赛时间</th>
-              <th scope="col">锁定窗口</th>
+              <th scope="col">采集与锁定窗口</th>
               <th scope="col" class="right">主队盘口</th>
               <th scope="col" class="right">我们估的主队分差</th>
               <th scope="col">判断</th>
@@ -128,11 +140,12 @@ onMounted(load)
               <td>
                 <strong>{{ team(event.away)[0] }} vs {{ team(event.home)[0] }}</strong>
                 <small class="record-meta num">{{ dateTime(event.starts_at) }}</small>
+                <small v-if="event.game_day !== data.today" class="record-meta">美东 {{ event.game_day }}</small>
               </td>
               <td>
-                <template v-if="event.cutoff_at && event.lock_closes_at">
-                  <span class="num">{{ clockTime(event.cutoff_at) }} – {{ clockTime(event.lock_closes_at) }}</span>
-                  <small class="record-meta">开赛前 60–45 分钟</small>
+                <template v-if="event.capture_opens_at && event.cutoff_at && event.lock_closes_at">
+                  <div class="window-range"><span>采集</span> <span class="num">{{ windowLabel(event.capture_opens_at, event.cutoff_at) }}</span></div>
+                  <div class="window-range"><span>锁定</span> <span class="num">{{ windowLabel(event.cutoff_at, event.lock_closes_at) }}</span></div>
                 </template>
                 <span v-else>—</span>
               </td>
@@ -150,7 +163,7 @@ onMounted(load)
                 <small v-if="event.blocked_text.length" class="record-meta">{{ blockedText(event) }}</small>
               </td>
               <td>
-                <button v-if="event.phase === 'ready'" type="button" class="btn btn--sm" :disabled="busy !== null"
+                <button v-if="event.phase === 'ready' && event.sources?.season" type="button" class="btn btn--sm" :disabled="busy !== null || loading"
                   :aria-label="`锁定 ${team(event.away)[0]} vs ${team(event.home)[0]}`"
                   @click="freeze(event)">{{ busy === event.event_id ? '写入中…' : '锁定' }}</button>
                 <span v-else class="record-meta">—</span>
@@ -168,8 +181,13 @@ onMounted(load)
 
 <style scoped>
 .candidates { margin-bottom: 18px; }
+.table-wrap { position: relative; }
 .candidates-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; margin-bottom: 12px; }
-.candidates-caption { margin: 4px 0 0; font-size: 12px; color: var(--text-3); }
+.candidates-caption { margin: 4px 0 0; display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; color: var(--text-3); }
+.window-range { white-space: nowrap; }
+.window-range > span:first-child { color: var(--text-3); font-size: 11px; }
+.narrow-tip { display: none; }
+@media (max-width: 700px) { .narrow-tip { display: inline; } }
 .candidates-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .candidates-note { margin: 0 0 12px; font-size: 12px; line-height: 1.8; color: var(--text-3); }
 .candidates-note a { color: var(--text-1); text-decoration: underline; text-underline-offset: 3px; }

@@ -6,12 +6,19 @@ from .method import CUTOFF, LOCK_WINDOW, QUOTE_WINDOW
 from .snapshots import Snapshot, eastern_day, final_scores, find_event, list_events, season_games, selected_quote, timestamp
 
 
+class PlanUnavailable(ValueError):
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 def build_plan(snapshot: Snapshot, day: date, book: str, version: str, now: datetime) -> dict:
     day_text = day.isoformat()
-    if (snapshot.completed_at is None or snapshot.completed_at > now
-            or snapshot.data.get("through") != day_text or eastern_day(now) != day
-            or eastern_day(snapshot.completed_at) != day):
+    if eastern_day(now) != day:
         raise ValueError("plan needs a verified season snapshot for the current Eastern game day")
+    if (snapshot.completed_at is None or snapshot.completed_at > now
+            or snapshot.data.get("through") != day_text or eastern_day(snapshot.completed_at) != day):
+        raise PlanUnavailable("plan_schedule_missing", "plan needs a verified season snapshot for the current Eastern game day")
     games = []
     matchups = set()
     for game in season_games(snapshot, day):
@@ -27,7 +34,7 @@ def build_plan(snapshot: Snapshot, day: date, book: str, version: str, now: date
             raise ValueError(f"tipoff date differs from the schedule date for game {game['id']}")
         cutoff = tip - CUTOFF
         if now >= cutoff:
-            raise ValueError(f"plan must be saved before the first freeze window opens: game {game['id']}")
+            raise PlanUnavailable("plan_window_closed", f"plan must be saved before the first freeze window opens: game {game['id']}")
         matchup = game["home"], game["away"]
         if matchup in matchups:
             raise ValueError("ambiguous schedule: multiple games for the same home and away teams")

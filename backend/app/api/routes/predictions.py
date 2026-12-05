@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.config import Settings, get_settings
 from app.services import calibration
@@ -21,10 +21,14 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 
 @router.get("/spread-pilot")
-def spread_pilot(response: Response, settings: Annotated[Settings, Depends(get_settings)]) -> dict:
+def spread_pilot(response: Response, settings: Annotated[Settings, Depends(get_settings)],
+                 include_score_status: bool = False) -> dict:
     response.headers["Cache-Control"] = "no-store"
     try:
-        return dashboard(settings.spread_pilot_ledger_path, settings.spread_pilot_book, VERSION)
+        payload = dashboard(settings.spread_pilot_ledger_path, settings.spread_pilot_book, VERSION)
+        if include_score_status:
+            payload.update(web.settlement_readiness(payload["records"], datetime.now(timezone.utc)))
+        return payload
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
         logger.warning("全场让分试点账本无法读取。")
         raise HTTPException(status_code=503, detail="暂时无法读取全场让分试点账本。",
@@ -48,6 +52,16 @@ class PlanRequest(BaseModel):
     """要保存清单的东岸比赛日；同一天只能有一份清单。"""
 
     day: date
+
+
+class ExpectedSources(BaseModel):
+    odds_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    season_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class FreezeRequest(BaseModel):
+    # The browser binds the write to what it showed. Empty legacy requests still work.
+    expected_sources: ExpectedSources | None = None
 
 
 def _reject(exc: LookupError | ValueError) -> HTTPException:
@@ -99,11 +113,14 @@ def save_spread_plan(request: PlanRequest, response: Response,
 
 @router.post("/spread-pilot/games/{event_id}/freeze")
 def freeze_spread_game(event_id: str, response: Response,
-                       settings: Annotated[Settings, Depends(get_settings)]) -> dict:
+                       settings: Annotated[Settings, Depends(get_settings)],
+                       request: FreezeRequest | None = None) -> dict:
     """在开赛前 60–45 分钟把这一场的判断写进台账。"""
     response.headers["Cache-Control"] = "no-store"
+    expected = request.expected_sources if request else None
+    sources = (expected.odds_sha256, expected.season_sha256) if expected else None
     return _writes(lambda: web.freeze(settings.spread_pilot_ledger_path, settings.spread_pilot_book,
-                                      event_id, datetime.now(timezone.utc)))
+                                      event_id, datetime.now(timezone.utc), expected_sources=sources))
 
 
 @router.post("/spread-pilot/games/{event_id}/settle")

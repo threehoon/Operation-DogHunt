@@ -5,11 +5,11 @@
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | frontend |
-| 核对日期 | 2026-12-03（预测记录页新增今日候选与锁定/结算，统计页改为默认真实台账）。此前 2026-12-01 核对设置、模型管理与演示统计跳转。其他范围沿用历史核对。 |
+| 核对日期 | 2026-12-05（预测记录与效果统计，基准 `bebf959` 加本轮未提交改动）。其他范围沿用历史核对。 |
 | 核对范围 | 2026-11-15 对照源码读过：`App.vue`、`router/`、`AppShell.vue` 与侧栏 / 命令面板、`stores/`、`api/`、`types/api.ts`、`ChatView.vue` 与 `components/chat/` 全部（含新增 `AnalysisCards.vue`）、`MatchBoard.vue` / `useMatch.ts`、`useRecordScope.ts`、`SettingsView.vue`、各组件文件头，以及旧文件的引用情况。未逐行重读：`components/stats/`、记录详情、记忆页交互和 `styles/`，沿用 2026-11-13 / 11-14 记录 |
 | 实现状态 | 预测记录直接写全场让分试点台账（今日候选、锁定、结算），台账表格只读。效果统计默认展示真实台账指标，演示数据要显式开启。聊天、盘口、长期记忆、本机偏好与模型管理沿用既有入口。 |
-| 验证程度 | 本轮通过生产构建、组件导入与焦点样式检查，后端接口用真实快照与进程冒烟（候选 4 场、422 中文原因、空台账）。**本轮未做浏览器内视觉核对**（本机 `frontend/node_modules` 无 Playwright）。此前隔离 Chromium 用合成账本核对了记录列表、详情、窄屏、空态与统计页回链。 |
-| Git 基准 | `a30623e` 加本次工作区改动。 |
+| 验证程度 | 2026-12-05 前端生产构建、组件导入与焦点样式检查通过。隔离 Chromium 在 1440 / 390 像素用真实试点接口和合成资料，核对建清单、窄屏滚动及锁定、比分就绪、结算、统计读回；未用供应商数据验证真实比赛日。 |
+| Git 基准 | 记录与统计为 `bebf959` 加本轮未提交改动；其他范围见各历史记录。 |
 
 ## 负责什么
 
@@ -63,8 +63,8 @@ Vue 3、TypeScript 与 Vue Router 分别负责页面、类型检查和导航。�
 | 聊天：其他 | 回答按 Markdown 排版，只生成文字节点和固定标签，不执行 HTML，链接只收 http/https；回答显示模型、等待秒数、token 用量；问题和回答都有复制按钮（用户发言只复制问题原文）；起始画面有三条点一下填入的问题和最近四场选场；右侧资料栏显示快照状态、当前选场报价、本轮次数与 token，窄于 1180 像素收进“本次资料”抽屉；发送失败提示后附调用编号链接 | `markdown.ts`、`ChatTurn.vue`、`ChatWelcome.vue`、`ChatContext.vue`、`TraceLink.vue` |
 | 示例对话 | 演示盘口上点“交给 AI 分析”时显示一段虚构两轮问答，标“没有调用模型”，不能接着问；转到真实选场时清掉，虚构内容不进真实请求 | `useMatch.analyze`、`ChatView.vue`、`demo/transcript.ts` |
 | 比赛与盘口 | 进入页面读一次本机快照；按北京时间筛选今天、明天、近 7 天（默认）、全部；“下一场开赛”带倒计时；盘口分布条只归类计数，不求平均；全部报价抽屉；卡片默认平台先看偏好，没有时用数据源第一家；“更新盘口”手动触发，60 秒冷却，成功时显示消耗的 credits；失败保留原快照并附调用编号；没有真实比赛且演示打开时用演示盘口 | `MatchBoard.vue`、`NextTip.vue`、`LineStrip.vue`、`MatchDrawer.vue`、`useMatch.ts` |
-| 预测记录 | 上方「今日候选」列出最新快照里今天及以后的比赛，给出锁定窗口、主队盘口、我们的估计和状态：`waiting` 没到窗口、`ready` 可锁定、`blocked` 条件不齐、`closed` 已过期、`frozen` 已锁定；只有 `ready` 出「锁定」按钮；当天还没存清单时先提示去「保存今日清单」，被拒时按后端 422 显示中文原因；盘口快照不是今天的会提示先更新盘口；顶部可「保存今日清单」「刷新候选」。下方台账表显示锁定记录、诊断记录与正式样本指标，待结算行有「结算」按钮，详情展示锁定时的报价、结算和快照依据。演示入口是 `/records?demo=1`，演示筛选、详情及带标识的 CSV 沿用原流程 | `RecordsView.vue`、`SpreadPilotCandidates.vue`、`SpreadPilotRecords.vue`、`RecordDrawer.vue`、`api/spreadPilot.ts` |
-| 效果统计 | 默认显示试点真实战绩：方向胜率、模拟净盈亏、同样本平均误差（试点 vs 盘口）、锁定覆盖率，结算不足 40 场时给提示；页头「查看试点台账」跳记录页，「查看演示数据」带 `?demo=1` 进入演示。演示时：与记录共用数据与计算，命中率与区间、净盈亏、ROI、覆盖率（并成一条仪表带）、结算分布、周表现、策略对比；累计盈亏图按结算日累计，上面一张整体，未按玩法筛选时下面再画让分、大小分两张小图，直接标出期末、最高、最低、最大回撤，悬停或 ←/→/Home/End 逐日查看，几张图同步，窄于 560 像素时读数移到图下方 | `StatisticsView.vue`、`components/stats/`、`equity.ts` 的 `toSteps` / `extremesOf` |
+| 预测记录 | 「今日候选」区分美东清单日期、赛程覆盖日期、北京时间的采集与锁定时窗，清单未可用时显示原因；`ready` 才能锁定，锁定请求带当前展示来源指纹。台账区显示正式与诊断记录，并区分未开赛、缺赛后快照、等待终场、比分就绪或需核对；比分就绪才显示「结算」。详情保留锁定时的报价、结算和来源依据；演示 `/records?demo=1` 的筛选、详情和 CSV 沿用原流程 | `RecordsView.vue`、`SpreadPilotCandidates.vue`、`SpreadPilotRecords.vue`、`RecordDrawer.vue`、`api/spreadPilot.ts` |
+| 效果统计 | 首屏先读正式台账：方向胜率、模拟净盈亏、同样本平均误差（试点 vs 盘口）、锁定覆盖率。没有已结算比赛也可看覆盖率，结算 1 至 39 场显示小样本提醒。聊天分析卡校准和用量在独立区域。页头可跳记录页；只有显式 `?demo=1` 才显示演示命中率、模拟盈亏、走势和明细 | `StatisticsView.vue`、`SpreadPilotScore.vue`、`components/stats/` |
 | 长期记忆 | 默认使用本机 API：列表、详情、加载/空/错误、编辑/确认/停用/忘记/恢复、维护记录及来源聊天编号；显式演示只保存在本页内存 | [MemoryView.vue](../../frontend/src/views/MemoryView.vue) · [memory.ts](../../frontend/src/api/memory.ts) |
 | 设置 | 运行状态（含后端往返毫秒）可一键重查，只读本机后端；赔率格式、默认平台、动态背景、演示数据即时生效并存 localStorage，可恢复默认；本机开发可在模型管理中保存、编辑、切换、删除聊天模型配置，或使用后台默认 | `SettingsView.recheck` / `restore`、`preferences.ts`、`ModelSettings.vue` |
 | 演示数据 | `DEFAULTS.demo = 'auto'`，但记录页和统计页都要 `?demo=1` 才进演示分支，所以默认是真实数据。关闭演示会隐藏演示入口；本机台账及记忆仍可使用。比赛页有真实数据时优先真实 | `stores/demo.ts`、`stores/records.ts` |

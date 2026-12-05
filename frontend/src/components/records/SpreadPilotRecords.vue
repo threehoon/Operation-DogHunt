@@ -13,6 +13,13 @@ import type { SpreadPilotLedger, SpreadPilotPlanGame, SpreadPilotPrediction, Spr
 const SAMPLE_LABEL = { official: '正式样本', unplanned: '清单外 · 诊断', time_conflict: '时间冲突 · 诊断' } as const
 const SAMPLE_TONE = { official: 'tag--info', unplanned: 'tag--warn', time_conflict: 'tag--warn' } as const
 const PLAN_LABEL = { awaiting_freeze: '等待锁定', missed_freeze: '错过锁定' } as const
+const SCORE_LABEL = {
+  before_tipoff: '还未开赛',
+  no_recent_snapshot: '还没有赛后比分快照',
+  awaiting_final: '快照里还没有终场比分',
+  ready: '终场比分已就绪',
+  needs_review: '赛果与锁定记录需要核对',
+} as const
 
 type UnfrozenGame = SpreadPilotPlanGame & { status: keyof typeof PLAN_LABEL }
 type LedgerRow = { key: string; day: string; startsAt: string; home: string; away: string } & (
@@ -28,6 +35,8 @@ const settling = ref<string | null>(null)
 const actionNote = ref<string | null>(null)
 const summary = computed(() => ledger.value?.summary)
 const coverage = computed(() => ledger.value?.freeze_coverage)
+const scores = computed(() => ledger.value?.score_status ?? {})
+const showScoreHelp = computed(() => Object.values(scores.value).some(status => status === 'no_recent_snapshot' || status === 'awaiting_final'))
 const rows = computed(() => {
   if (!ledger.value) return []
   const entries: LedgerRow[] = ledger.value.records.map(record => {
@@ -48,7 +57,7 @@ async function load() {
   loading.value = true
   error.value = null
   try {
-    const data = await getSpreadPilot()
+    const data = await getSpreadPilot(true)
     ledger.value = data
     if (selected.value) {
       const eventId = selected.value.prediction.event_id
@@ -67,6 +76,7 @@ async function load() {
 
 async function settle(record: SpreadPilotRecord) {
   const eventId = record.prediction.event_id
+  if (settling.value !== null || loading.value) return
   settling.value = eventId
   actionNote.value = null
   try {
@@ -75,9 +85,9 @@ async function settle(record: SpreadPilotRecord) {
     actionNote.value = {
       settled: `${team(away)[0]} vs ${team(home)[0]} 已按最终比分结算。`,
       already_settled: '这场之前已经结算过，结果没有改动。',
-      pending: '赛季快照里还没有这场的结果，等比赛打完后刷新赛程再结算。',
+      pending: '本地快照里还没有终场比分。可到比赛页更新盘口，等后台比分快照保存后再刷新台账。',
     }[status]
-    if (status !== 'pending') await load()
+    await load()
   } catch (cause) {
     actionNote.value = cause instanceof Error ? cause.message : '结算没有写成。'
   } finally {
@@ -107,7 +117,7 @@ onMounted(load)
     <div class="pilot-head">
       <div>
         <h2 id="spread-pilot-title" class="section-title">NBA 全场让分试点</h2>
-        <p v-if="ledger" class="pilot-caption">{{ ledger.book }} · {{ ledger.method_version }} · 只读台账</p>
+        <p v-if="ledger" class="pilot-caption">{{ ledger.book }} · {{ ledger.method_version }} · 本机台账</p>
       </div>
       <button type="button" class="btn btn--primary" :disabled="loading" @click="load">{{ loading ? '读取中…' : '刷新台账' }}</button>
     </div>
@@ -143,6 +153,7 @@ onMounted(load)
           <small>单位 · {{ summary.direction.settled_leans }} 场方向已结算</small>
         </article>
       </div>
+      <p v-if="showScoreHelp" class="page-note">终场比分不会随「刷新台账」从外部取得。赛后在<RouterLink to="/matches">比赛页</RouterLink>更新盘口会在后台取比分；保存后回这里刷新台账。<template v-if="ledger.score_snapshot_at"> 最近本地比分快照：{{ dateTime(ledger.score_snapshot_at) }}（北京时间）。</template></p>
       <div v-if="rows.length" class="panel records-table">
         <div class="table-caption">
           <h2 class="section-title">试点记录 <small>{{ rows.length }} 场</small></h2>
@@ -164,7 +175,8 @@ onMounted(load)
                   </td>
                   <td v-else>
                     <span class="tag tag--info">待结算</span>
-                    <button type="button" class="btn btn--sm pilot-settle" :disabled="settling !== null"
+                    <small v-if="scores[row.record.prediction.event_id]" class="record-meta">{{ SCORE_LABEL[scores[row.record.prediction.event_id]] }}</small>
+                    <button v-if="!scores[row.record.prediction.event_id] || scores[row.record.prediction.event_id] === 'ready'" type="button" class="btn btn--sm pilot-settle" :disabled="settling !== null || loading"
                       :aria-label="`结算 ${row.record.prediction.event_id}`"
                       @click="settle(row.record)">{{ settling === row.record.prediction.event_id ? '结算中…' : '结算' }}</button>
                   </td>
