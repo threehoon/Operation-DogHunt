@@ -15,3 +15,8 @@ NAMING_CONVENTION = {
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+def include_managed_table(name, kind, parents):
+    """0003 owns these PostgreSQL-only tables; verify their DDL in the integration suite."""
+    return kind != "table" or name not in {"memory_child_vectors", "memory_parent_vectors"}

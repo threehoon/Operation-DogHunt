@@ -1,0 +1,68 @@
+name: doghunt
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: doghunt
+      POSTGRES_USER: doghunt
+      POSTGRES_PASSWORD: ${DOGHUNT_DB_PASSWORD:?set DOGHUNT_DB_PASSWORD in backend/.env}
+    volumes:
+      - pgvector_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "doghunt", "-d", "doghunt"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/backend.Dockerfile
+    env_file:
+      - path: ../.env.local
+        required: false
+      - ../backend/.env
+    environment:
+      DOGHUNT_DATABASE_URL: ""
+      DOGHUNT_DB_HOST: postgres
+      DOGHUNT_DB_PORT: "5432"
+      DOGHUNT_DB_USER: doghunt
+      DOGHUNT_DB_NAME: ${DOGHUNT_LOCAL_DB_NAME:-doghunt}
+      DOGHUNT_VECTORSTORE_PROVIDER: pgvector
+      DOGHUNT_EMBEDDING_DEVICE: cpu
+      DOGHUNT_EMBEDDING_WAIT_FOR_WARMUP: "true"
+      DOGHUNT_MEMORY_MODE: ${DOGHUNT_MEMORY_MODE:-on}
+      DOGHUNT_MEMORY_TIMEOUT_MS: ${DOGHUNT_MEMORY_TIMEOUT_MS:-3000}
+      HF_HOME: /opt/doghunt/data/app/memory-benchmark/hf
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+    volumes:
+      - ${DOGHUNT_DATA_PATH:-../data}:/opt/doghunt/data
+      - socket:/run/doghunt
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s = socket.socket(socket.AF_UNIX); s.connect('/run/doghunt/backend.sock'); s.close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    ports:
+      - "127.0.0.1:${DOGHUNT_WEB_PORT:-5173}:80"
+    volumes:
+      - socket:/run/doghunt:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  pgvector_data:
+  socket:

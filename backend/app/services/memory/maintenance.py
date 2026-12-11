@@ -12,6 +12,7 @@ from app.core import applog
 from app.core.config import Settings
 from app.db.session import session_scope
 from app.integrations.embeddings import EmbeddingUnavailable, get_embedder
+from app.integrations.pgvector_store import PgVectorStore
 from app.integrations.vectorstore import ChildVector, ParentVector, VectorStoreError, get_vector_store
 from app.models.memory import DEFAULT_OWNER, MemoryChild, MemoryParent, utcnow
 from app.repositories import memory as repo
@@ -54,10 +55,12 @@ def _active(row, now) -> bool:
     return row.status == "active" and row.forgotten_at is None and (row.expires_at is None or row.expires_at > now)
 
 
-def _snapshot(result: MaintenanceResult):
+def _snapshot(result: MaintenanceResult, preserve_records: bool):
     now = utcnow()
     with memory_transaction() as session:
         children = list(session.scalars(select(MemoryChild).where(MemoryChild.owner_id == DEFAULT_OWNER)))
+        if preserve_records:
+            return now, children, repo.list_parents(session)
         for child in children:
             if child.status not in {"active", "candidate"}:
                 continue
@@ -99,7 +102,7 @@ def _mark_failed(batch, result):
     result.failed += len(batch)
 
 
-def _index_batch(batch, embedder, upsert, result):
+def _index_batch(batch, embedder, store, upsert, result):
     try:
         texts = [f"{row.title}\n{row.body if isinstance(row, MemoryChild) else row.summary}" for row in batch]
         vectors = embedder.embed_texts(texts)
@@ -111,7 +114,9 @@ def _index_batch(batch, embedder, upsert, result):
                         and (isinstance(current, MemoryParent) or _active(current, utcnow()))):
                     valid.append((current, _to_vector(current, vector, embedder.model_id)))
             if valid:
-                if upsert([vector for _, vector in valid]) != len(valid):
+                prepared = [vector for _, vector in valid]
+                count = store.upsert_in_session(session, prepared) if isinstance(store, PgVectorStore) else upsert(prepared)
+                if count != len(valid):
                     raise VectorStoreError("向量库只保存了部分条目。")
                 for current, _ in valid:
                     current.embed_state, current.embed_model = "indexed", embedder.model_id
@@ -123,14 +128,14 @@ def _index_batch(batch, embedder, upsert, result):
     return True
 
 
-def reconcile(settings: Settings, *, full: bool = False) -> MaintenanceResult:
+def reconcile(settings: Settings, *, full: bool = False, preserve_records: bool = False) -> MaintenanceResult:
     """Rebuild missing vectors or replace changed rows without deleting the source or dropping collections."""
     result = MaintenanceResult()
     with _exclusive_pass() as acquired:
         if not acquired:
             result.busy = True
             return result
-        now, children, parents = _snapshot(result)
+        now, children, parents = _snapshot(result, preserve_records)
         live = {row.id: row for row in children if _active(row, now)}
         store = get_vector_store()
         try:
@@ -152,10 +157,10 @@ def reconcile(settings: Settings, *, full: bool = False) -> MaintenanceResult:
                     or row.embed_model != embedder.model_id]
             for start in range(0, len(todo), settings.embedding_batch_size):
                 batch = todo[start:start + settings.embedding_batch_size]
-                if not _index_batch(batch, embedder, upsert, result):
+                if not _index_batch(batch, embedder, store, upsert, result):
                     # A second attempt is left to the next worker signal/periodic pass, not a tight loop.
                     break
-        if full and not result.failed:
+        if full and not result.failed and not preserve_records:
             with memory_transaction() as session:
                 repo.add_event(session, "rebuild", f"已从关系库重建 {result.indexed} 条向量。", [])
     return result

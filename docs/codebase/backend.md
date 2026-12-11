@@ -2,18 +2,22 @@
 
 [返回父块](../../CODEBASE.md)
 
+## 本机运行与存储（2026-12-11）
+
+后端在本机 Docker 组内运行。启动时执行 Alembic 升级，数据库版本 0003。lifespan 核对存储，Docker 打开记忆读取时在接受请求前用 BGE-M3 试运行一次只读检索。Docker 聊天的检索上限默认 3 秒。对外接口沿用 /api/v1，存储健康结果用 vector.provider 标识当前实现。 [本机存储与验证](storage.md)
+
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | backend |
-| 核对日期 | 2026-12-05 仅复核试点路由（`bebf959` 加本轮未提交改动）；模型管理和三种模型协议沿用 2026-12-01 核对。其他范围沿用历史记录。 |
+| 核对日期 | 2026-12-11 增量核对 Docker 与长期记忆，基准 `c5bba25` 加本轮改动。此前  2026-12-05 仅复核试点路由（`bebf959` 加本轮未提交改动）；模型管理和三种模型协议沿用 2026-12-01 核对。其他范围沿用历史记录。 |
 | 核对范围 | 应用骨架（`main.py`、`core/config.py`、`api/router.py`）、健康检查和模型状态路由、`schemas/`、`integrations/llm.py`、预留目录、`pyproject.toml`、`.env.example`、`Makefile`；聊天、数据源、功能块、日志各自见下级子块；本机 `backend/.env` 的实际值未核对 |
-| 实现状态 | 部分实现：FastAPI 应用、健康检查（含存储就绪检查，Milvus 为真实状态）、模型连接、聊天、盘口和后台取数、调用日志已实现；数据库迁移到 `0002`（五张记忆表）、记忆读写接口和 Milvus 连接已实现；记忆召回与自动抽取均默认关闭；正式预测保存和通用任务框架未实现 |
+| 实现状态 | 应用、模型、聊天、盘口和日志均有入口。迁移 0003 建立向量表，后台维护支持写入、重建和删除派生向量。 |
 | 验证程度 | 2026-11-17 本轮运行验证（P4 复核修复后，实现方运行的 `coding_check`）：302 项离线测试通过（10 项集成默认跳过），真实 Postgres 集成 6 项、真实 Milvus 集成 4 项通过；真实模型和真实外部 API 只有历史记录，本轮未调用 |
 
 ## 负责什么
 
 FastAPI 是提供后端接口的 Python 框架。后端提供：
-- 连通检查、存储就绪检查（PostgreSQL 与 Milvus）和模型状态；
+- 连通检查、存储就绪检查（PostgreSQL 与 pgvector）和模型状态；
 - 长期记忆列表、详情和管理动作（编辑、确认、停用、忘记、恢复）；聊天召回与异步抽取各自默认关闭。写入、维护与重建见[存储子块](storage.md)；
 - 经中转站调用模型的聊天；
 - 盘口快照读取和手动更新，以及更新后在后台补取赛程、伤病、实力和效率；
@@ -31,7 +35,7 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 | [功能块框架](blocks.md) | `services/analysis` 四层检查框架和实力块草稿（暂无调用入口） |
 | [调用日志](logs.md) | 调用编号、结构化日志、聊天存档、`/logs` 接口和前端查看页 |
 | [盘口取数工具](odds.md) | `scripts/fetch_nba_odds.py` 和 The Odds API 取数 |
-| [本机开发存储](storage.md) | `deploy/compose.dev.yml` 的 PostgreSQL + Milvus 容器、`make storage-*`、`scripts/check_storage.py`；后端的数据库连接（`db/`）、Alembic 迁移、`/health/storage`；记忆表、仓储、`/memory` 接口、父块种子；向量库封装与 `make memory-init` |
+| [本机存储与 Docker](storage.md) | 网页、后端与数据库启动组、卷、数据库连接与原有记忆表。 |
 
 ## 到哪里找实现
 
@@ -40,7 +44,7 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 | [main.py](../../backend/app/main.py) | `create_app`、`lifespan`、`_register_known_secrets`、`_startup_database_check`、`app` | 创建应用，挂中间件和路由；启动时登记密钥（含数据库密码、Milvus token）、打开日志文件、各做一次最多 1 秒的连库检查和 Milvus 检查（`_startup_milvus_check`，见 [storage](storage.md)）；退出时释放连接池并关闭向量库连接 |
 | [config.py](../../backend/app/core/config.py) | `Settings`、`get_settings`、`model_configured`、`database_url` | 读取基础配置、模型配置、数据库配置和 Milvus 配置（`db_*`、`milvus_*`、`vectorstore_provider`、`embedding_dim` 见 [storage](storage.md)） |
 | [router.py](../../backend/app/api/router.py) | `api_router` | 注册 health、odds、chat、logs、memory 与 model settings 路由 |
-| [routes/health.py](../../backend/app/api/routes/health.py) / [schemas/health.py](../../backend/app/schemas/health.py) | `GET /health`、`HealthResponse`；`GET /health/storage`、`StorageHealthResponse` | `/health` 返回 status "ok"、app、environment、version（`__version__ = "0.1.0"`），不查存储；`/health/storage`（数据库与 Milvus 真实状态）见 [storage](storage.md) |
+| [健康路由](../../backend/app/api/routes/health.py) | storage_health | 读取 database、vector 和 embedding 状态，旧 provider 保留 milvus 兼容字段。 |
 | [routes/chat.py](../../backend/app/api/routes/chat.py) | `GET /model`、`ModelStatus` | 返回是否已配置、模型名和超时秒数，不请求中转站；聊天路由见 [chat.md](chat.md) |
 | [schemas/chat.py](../../backend/app/schemas/chat.py) | `ChatMessage`、`OddsSelection`、`ChatRequest`、`ChatResponse` | 聊天请求和回复的字段限制 |
 | [schemas/odds.py](../../backend/app/schemas/odds.py) | `OddsBoard`、`OddsEvent`、`OddsBookmaker` | 来源、采集时间、新鲜度、比赛、平台、玩法、盘口和十进制赔率；不返回 Key 或路径 |
@@ -48,7 +52,7 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 | [llm.py](../../backend/app/integrations/llm.py) | `stream_model`、`request_model`、`TextDelta`、`ModelError` | 适配 Responses、Chat Completions 和 Anthropic Messages 的流式回答 |
 | [routes/memory.py](../../backend/app/api/routes/memory.py) / [schemas/memory.py](../../backend/app/schemas/memory.py) | `GET /memory`、`GET /memory/children/{child_id}`；`MemoryTreeResponse` | 只读；返回 `{parents, children, log}`，字段对齐前端 `types/memory.ts`；数据库不可用 503，不存在 404；详情见 [storage](storage.md) |
 | [embeddings.py](../../backend/app/integrations/embeddings.py) | `get_embedder`、`embedding_state` | 本机/HTTP/假嵌入，按选择惰性使用；健康状态不发嵌入请求。见 [storage](storage.md) |
-| [vectorstore.py](../../backend/app/integrations/vectorstore.py) | `get_vector_store`、`MilvusVectorStore`、`FakeVectorStore` | 向量库封装，业务代码只经它访问 Milvus；详情见 [storage](storage.md) |
+| [vectorstore.py](../../backend/app/integrations/vectorstore.py) | get_vector_store | 日常选择 PgVectorStore，旧 Milvus 和离线 FakeVectorStore 显式选择。 |
 | [pyproject.toml](../../backend/pyproject.toml) | `requires-python`、`dependencies` | Python 3.12 起；依赖 alembic（>=1.14,<2）、fastapi、httpx、jsonschema（>=4.23,<5）、psycopg[binary]（>=3.2,<4）、pydantic-settings、pymilvus（>=2.5.18,<2.6）、sqlalchemy（>=2.0.36,<2.1）、uvicorn；`[tool.uv] package = false`；具体版本见 uv.lock（2026-11-16 锁定 alembic 1.20.1、psycopg 3.3.9、sqlalchemy 2.0.57；2026-11-17 锁定 pymilvus 2.5.18，连带 pandas、pyarrow、grpcio、milvus-lite、faiss-cpu 等，体积大） |
 | [backend/.env.example](../../backend/.env.example) | `DOGHUNT_*` | 模型和基础配置示例；开发存储的密码、端口、数据库连接变量与 Milvus 连接变量（见 [storage](storage.md)） |
 | [Makefile](../../Makefile) | `make setup`、`make backend`；`storage-*`、`db-migrate`、`db-current`、`memory-init`、`memory-seed` 见 [storage](storage.md) | 安装依赖；在 127.0.0.1:8000 启动并自动重载 |
@@ -76,7 +80,7 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
   | model_timeout_seconds | 默认 120，范围 5–300 |
   | model_max_output_tokens | 默认 4096，范围 128–16384；思考 token 也计入 |
   | db_host、db_port、db_user、db_password、db_name 等 | 数据库连接，见 [storage](storage.md)；`DOGHUNT_DATABASE_URL` 可整体覆盖 |
-  | milvus_uri、milvus_token 等、vectorstore_provider、embedding_dim | Milvus 连接与维度，见 [storage](storage.md)；默认 `http://127.0.0.1:19530`、`milvus`、1024 |
+  | vectorstore_provider、embedding_dim | pgvector 精确搜索，BGE-M3 为 1024 维；milvus_uri 仅旧适配器使用 |
 
   `get_settings` 有 lru_cache，改配置后要重启后端。
 - `backend/.env` 提供默认模型。本机开发时，网页启用的配置覆盖下一次聊天的地址、协议、模型和密钥。后台默认的额外请求头不继承给网页配置。已保存配置无法读取时，管理接口提示错误，聊天恢复后台默认。数据源 Key 仍取根目录 `.env.local`。
@@ -114,11 +118,11 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 
 | 能力 | 当前情况 | 依据 |
 | --- | --- | --- |
-| 应用、健康检查、模型状态 | 已实现；`/health` 不查外部服务或存储，`/health/storage` 查 Postgres 和 Milvus | `create_app`、`health`、`storage_health`、`model_status` |
+| 应用、健康检查、模型状态 | 已实现；`/health` 不查外部服务或存储，`/health/storage` 查 Postgres 和配置的向量实现 | `create_app`、`health`、`storage_health`、`model_status` |
 | 模型连接 | 已实现，流式和完整返回两种 | `llm.py` |
 | 聊天、盘口与后台取数、调用日志 | 已实现，见下级子块 | [chat](chat.md)、[data-sources](data-sources.md)、[logs](logs.md) |
 | 功能块框架 | 部分实现，无调用入口 | [blocks](blocks.md) |
-| 数据库和持久化 | 部分实现：PostgreSQL 迁移到 `0002`（五张记忆表）、仓储、只读记忆接口；Milvus 连接、集合初始化、健康检查（[storage](storage.md)）；向量还没有写入流程 | `db/`、`migrations/`、`models/memory.py`、`repositories/memory.py`、`vectorstore.py` |
+| 数据库和持久化 | pgvector 与五张业务表共库，写入、重建和整库迁移已验证。 | [存储子块](storage.md) |
 | 通用任务、超时恢复、定期维护 | 未实现；只有盘口更新后的后台线程，没有持久任务和失败恢复 | `tasks`、[data-sources](data-sources.md) |
 | 记忆召回、写入和正式预测保存 | 可选召回；完整聊天可排入异步抽取队列（默认关），一次聊天只提交一条抽取结果；正式预测保存后置 | [service.py](../../backend/app/services/chat/service.py) · [memory_jobs.py](../../backend/app/tasks/memory_jobs.py) |
 

@@ -16,11 +16,12 @@ from app.core.trace_middleware import TraceMiddleware
 from app.db.session import check_database, dispose_engine, register_database_secrets
 from app.integrations.embeddings import EmbeddingUnavailable, get_embedder
 from app.integrations.vectorstore import close_vector_store, get_vector_store, register_vectorstore_secrets
+from app.services.memory.recall import recall_memory
 from app.tasks.memory_jobs import MemoryJobs
 
 logger = logging.getLogger(__name__)
 STARTUP_DB_CHECK_SECONDS = 1
-STARTUP_MILVUS_CHECK_SECONDS = 1
+STARTUP_VECTOR_CHECK_SECONDS = 1
 
 
 def _register_known_secrets() -> None:
@@ -62,41 +63,45 @@ async def _startup_database_check() -> None:
                      ok=False, url=status.url, reason=status.error)
 
 
-async def _startup_milvus_check() -> None:
-    """启动时查一次 Milvus 别名、维度和加载状态，未 load 就尝试 load 一次（第 8.5 节）。
-
-    在线程里跑，最多等约 1 秒；连不上、未初始化、超时都只记 warning，不阻止启动，语义召回自行降级。
-    provider=fake 或 DOGHUNT_MILVUS_STARTUP_CHECK=false 时跳过。超时后线程会在后台跑完（受 Milvus 超时限制）。
-    """
+async def _startup_vector_check() -> None:
     settings = get_settings()
-    if not settings.milvus_startup_check or settings.vectorstore_provider != "milvus":
+    provider = settings.vectorstore_provider
+    label = "Milvus" if provider == "milvus" else provider
+    if provider == "fake" or (provider == "milvus" and not settings.milvus_startup_check):
         return
     try:
         status = await asyncio.wait_for(asyncio.to_thread(get_vector_store().ensure_loaded),
-                                        timeout=STARTUP_MILVUS_CHECK_SECONDS)
+                                        timeout=STARTUP_VECTOR_CHECK_SECONDS)
     except TimeoutError:
-        applog.event(logger, "milvus.startup", f"Milvus {STARTUP_MILVUS_CHECK_SECONDS} 秒内没有响应，先不用语义召回启动",
+        applog.event(logger, f"{provider}.startup", f"{label} {STARTUP_VECTOR_CHECK_SECONDS} 秒内没有响应，先不用语义召回启动",
                      level=logging.WARNING, ok=False, reason="timeout")
         return
-    if status.status == "ok":
-        applog.event(logger, "milvus.startup", f"Milvus 可用：{status.uri}", ok=True, uri=status.uri,
-                     collections=status.collections, ms=status.latency_ms)
-    else:
-        reason = status.error or status.detail
-        applog.event(logger, "milvus.startup", f"Milvus {status.status}，先不用语义召回启动：{reason}",
-                     level=logging.WARNING, ok=False, uri=status.uri, status=status.status, reason=reason)
+    detail = f"{label} 可用" if status.ok else f"{label} {status.status}，先不用语义召回启动：{status.error or status.detail}"
+    applog.event(logger, f"{provider}.startup", detail,
+                 level=logging.INFO if status.ok else logging.WARNING, ok=status.ok, uri=status.uri,
+                 collections=status.collections, ms=status.latency_ms)
 
 
-def _background_embedding_warmup() -> None:
+async def _startup_embedding_warmup() -> None:
     settings = get_settings()
     if settings.memory_mode == "off" or settings.embedding_provider != "local":
         return
     embedder = get_embedder(settings)
 
+    if settings.embedding_wait_for_warmup:
+        # Exercise the same worker, database queries and local encoder as a real chat.
+        # Reading the notes has no side effects. Only report readiness, never their contents.
+        startup = settings.model_copy(update={"memory_timeout_ms": 60000})
+        result = await recall_memory(startup, "请找一条以前记录的比赛复盘，供回答问题时参考。")
+        ok = result.reason in (None, "empty")
+        applog.event(logger, "embedding.warmup", "启动时试运行记忆检索", ok=ok,
+                     level=logging.INFO if ok else logging.WARNING, ms=result.elapsed_ms, reason=result.reason)
+        return
+
     def run() -> None:
         try:
-            embedder.warmup()
-            applog.event(logger, "embedding.warmup", "本机嵌入模型已从缓存加载", ok=True)
+            embedder.embed_query("查询一条历史比赛笔记")
+            applog.event(logger, "embedding.warmup", "本机嵌入模型已完成首次编码", ok=True)
         except EmbeddingUnavailable as exc:
             applog.event(logger, "embedding.warmup", str(exc), level=logging.WARNING, ok=False)
 
@@ -112,8 +117,8 @@ async def lifespan(application: FastAPI):
     application.state.memory_jobs = jobs
     try:
         await _startup_database_check()
-        await _startup_milvus_check()
-        _background_embedding_warmup()
+        await _startup_vector_check()
+        await _startup_embedding_warmup()
         jobs.start()
         yield
     finally:

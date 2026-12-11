@@ -84,6 +84,21 @@ class MemoryLifecycleTests(MemoryTestCase):
             removed = reconcile(self.settings)
             self.assertEqual((removed.removed, removed.indexed, self.store.list_child_ids()), (1, 1, set()))
 
+    def test_migration_rebuild_keeps_expired_rows_summaries_and_history(self):
+        with session_scope() as session:
+            expired = add_child(session, self.pid, title="已过期", expires_at=utcnow()-timedelta(days=1))
+            parent = repo.get_parent_by_key(session, "output_pref")
+            original = (parent.summary, parent.version, parent.updated_at)
+        with patch("app.services.memory.maintenance.get_vector_store", return_value=self.store):
+            result = reconcile(self.settings, full=True, preserve_records=True)
+        self.assertEqual((result.indexed, result.expired, result.failed), (6, 0, 0))
+        self.assertEqual(self.store.list_child_ids(), {self.id})
+        with session_scope() as session:
+            parent = repo.get_parent_by_key(session, "output_pref")
+            self.assertEqual((parent.summary, parent.version, parent.updated_at), original)
+            self.assertEqual(repo.get_child(session, expired.id).status, "active")
+            self.assertFalse(repo.list_events(session))
+
     def test_incomplete_vector_write_remains_retryable(self):
         with patch("app.services.memory.maintenance.get_vector_store", return_value=self.store):
             with patch.object(self.store, "upsert_children", return_value=0):
