@@ -1,34 +1,20 @@
-"""检查本机开发存储（deploy/compose.dev.yml）是否可用。
-
-只用标准库，不改任何数据。检查项：
-1. 四个容器的运行与健康状态（docker compose ps）；
-2. 宿主机发布的端口是否都只绑 127.0.0.1，etcd、MinIO 是否没有发布；
-3. PostgreSQL：容器内 pg_isready；用 backend/.env 的密码走 TCP 登录执行 SELECT 1；宿主机端口能连上；
-4. Milvus：宿主机 /healthz 返回 200，gRPC 端口能连上。
-
-全部通过时退出码 0，有失败时 1，配置或 Docker 本身不可用时 2。
-输出不包含密码；子进程的报错在打印前会把密码替换成 ***。
-用法（项目根目录）：make storage-check
-"""
+"""检查日常 Docker 容器、端口、数据库密码与 pgvector 就绪状态。"""
 
 from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / "backend" / ".env"
-COMPOSE_FILE = ROOT / "deploy" / "compose.dev.yml"
-PROJECT_NAME = "doghunt-dev"
-SERVICES = ("postgres", "etcd", "minio", "milvus")
-# 只有这两个服务应该把端口发布到宿主机
-PUBLISHED_SERVICES = {"postgres", "milvus"}
+COMPOSE_FILE = ROOT / "deploy" / "compose.local.yml"
+PROJECT_NAME = "doghunt"
+SERVICES = ("postgres", "backend", "web")
+PUBLISHED_SERVICES = {"web"}
 DB_USER = "doghunt"
 DB_NAME = "doghunt"
 TIMEOUT_SECONDS = 5
@@ -88,14 +74,6 @@ def first_line(text: str) -> str:
     return lines[-1] if lines else "（无输出）"
 
 
-def tcp_open(port: int) -> tuple[bool, str]:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT_SECONDS):
-            return True, f"127.0.0.1:{port} 可连接"
-    except OSError as exc:
-        return False, f"127.0.0.1:{port} 连不上（{exc.strerror or exc}）"
-
-
 def check_containers(checker: Checker) -> None:
     result = checker.compose("ps", "--all", "--format", "json")
     if result.returncode != 0:
@@ -114,7 +92,7 @@ def check_containers(checker: Checker) -> None:
             continue
         state, health = row.get("State", "?"), row.get("Health") or ""
         detail = f"{state} / {health or '无健康状态'}" if state == "running" else f"{state}（没有运行）"
-        checker.report(state == "running" and health == "healthy", f"容器 {service}", detail)
+        checker.report(state == "running" and (health == "healthy" or service == "web" and not health), f"容器 {service}", detail)
 
         publishers = [p for p in row.get("Publishers") or [] if p.get("PublishedPort")]
         if service not in PUBLISHED_SERVICES:
@@ -134,7 +112,7 @@ def check_containers(checker: Checker) -> None:
             checker.report(True, f"端口 {service}", f"只绑本机 {ports}")
 
 
-def check_postgres(checker: Checker, port: int) -> None:
+def check_postgres(checker: Checker) -> None:
     ready = checker.compose("exec", "-T", "postgres", "pg_isready", "-U", DB_USER, "-d", DB_NAME)
     checker.report(ready.returncode == 0, "Postgres pg_isready", first_line(ready.stdout or ready.stderr))
 
@@ -149,24 +127,18 @@ def check_postgres(checker: Checker, port: int) -> None:
     detail = "密码登录并执行 SELECT 1 成功" if ok else first_line(login.stderr or login.stdout)
     checker.report(ok, "Postgres 登录", detail)
 
-    ok, detail = tcp_open(port)
-    checker.report(ok, "Postgres 宿主机端口", detail)
 
-
-def check_milvus(checker: Checker, port: int, health_port: int) -> None:
-    url = f"http://127.0.0.1:{health_port}/healthz"
+def check_web(checker: Checker, port: int) -> None:
+    url = f"http://127.0.0.1:{port}/api/v1/health/storage"
     try:
-        with urllib.request.urlopen(url, timeout=TIMEOUT_SECONDS) as response:
-            body = response.read(200).decode("utf-8", "replace").strip()
-            checker.report(response.status == 200, "Milvus /healthz", f"HTTP {response.status} {body}")
-    except urllib.error.HTTPError as exc:
-        checker.report(False, "Milvus /healthz", f"HTTP {exc.code}")
-    except (urllib.error.URLError, OSError) as exc:
-        reason = getattr(exc, "reason", exc)
-        checker.report(False, "Milvus /healthz", f"{url} 连不上（{reason}）")
-
-    ok, detail = tcp_open(port)
-    checker.report(ok, "Milvus gRPC 端口", detail)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=TIMEOUT_SECONDS) as response:
+            state = json.load(response)
+        vector = state["vector"]
+        ok = state["status"] == "ok" and vector["provider"] == "pgvector" and vector["status"] == "ok"
+        checker.report(ok, "网页和记忆库", f"{url}，数据库 {state['database']['revision']}，向量 {vector['status']}")
+    except (OSError, ValueError, KeyError) as exc:
+        checker.report(False, "网页和记忆库", type(exc).__name__)
 
 
 def main() -> int:
@@ -179,9 +151,7 @@ def main() -> int:
         print("[FAIL] 配置: DOGHUNT_DB_PASSWORD 为空；在 backend/.env 填一个本机随机密码，并确认终端里没有设置同名空变量")
         return 2
     try:
-        db_port = int(setting(env, "DOGHUNT_DB_PORT", "5432"))
-        milvus_port = int(setting(env, "DOGHUNT_MILVUS_PORT", "19530"))
-        health_port = int(setting(env, "DOGHUNT_MILVUS_HEALTH_PORT", "9091"))
+        web_port = int(setting(env, "DOGHUNT_WEB_PORT", "5173"))
     except ValueError as exc:
         print(f"[FAIL] 配置: 端口不是整数（{exc}）")
         return 2
@@ -199,11 +169,11 @@ def main() -> int:
 
     print(f"检查 {PROJECT_NAME}（{COMPOSE_FILE.relative_to(ROOT)}），Docker {info.stdout.strip()}")
     check_containers(checker)
-    check_postgres(checker, db_port)
-    check_milvus(checker, milvus_port, health_port)
+    check_postgres(checker)
+    check_web(checker, web_port)
 
     if checker.failures:
-        print(f"结果：{checker.failures} 项失败。排查见 deploy/README.md 的“排错”一节")
+        print(f"结果：{checker.failures} 项失败。见 deploy/README.md")
         return 1
     print("结果：全部通过")
     return 0

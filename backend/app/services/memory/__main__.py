@@ -88,6 +88,11 @@ def list_command(include_forgotten: bool) -> int:
 
 
 def init_command(args: argparse.Namespace) -> int:
+    if get_settings().vectorstore_provider == "pgvector":
+        from app.integrations.vectorstore import get_vector_store
+        status = get_vector_store().check()
+        print(f"pgvector {status.status}，{status.detail or status.error or status.dim}")
+        return int(not status.ok)
     # 懒加载：Milvus 依赖只在执行 init 时导入，seed/list 不需要 pymilvus。
     from app.services.memory.vector_init import run_init
 
@@ -111,7 +116,8 @@ def build_parser() -> argparse.ArgumentParser:
         action_parser = sub.add_parser(action, help=f"{action} 一条记忆；只改本机库，索引随后对账")
         action_parser.add_argument("child_id")
     sub.add_parser("expire", help="执行一次到期整理和向量对账")
-    sub.add_parser("rebuild", help="从关系库重建当前别名下的向量（不删除集合）")
+    sub.add_parser("rebuild", help="从关系库重建向量").add_argument(
+        "--preserve-records", action="store_true", help="迁移时保留原有状态、父块摘要和历史")
     return parser
 
 
@@ -136,7 +142,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "list":
             return list_command(args.include_forgotten)
         if args.command in {"expire", "rebuild"}:
-            result = reconcile(get_settings(), full=args.command == "rebuild")
+            result = reconcile(get_settings(), full=args.command == "rebuild",
+                               preserve_records=getattr(args, "preserve_records", False))
             print(f"过期 {result.expired} / 归档 {result.archived} / 索引 {result.indexed} / 清理 {result.removed} / 失败 {result.failed}")
             if result.busy:
                 print("另一次维护正在执行；请稍后再试。", file=sys.stderr)

@@ -7,6 +7,7 @@
 
 | 项目 | 当前记录 |
 | --- | --- |
+| 2026-12-11 增量核对 | 本机 Docker、数据库迁移、精确搜索、3 秒检索预算及真实网页聊天验收，旧三容器已清理且全部卷保留。基准 `c5bba25` 加本轮改动。见[整库迁移验收](docs/handoff/2026-12-11-长期记忆整库迁移与Docker验收.md)。 |
 | 2026-12-05 增量核对 | `dev` 基准 `bebf959` 加本轮未提交改动；仅核对全场让分网页选源、清单可用性、结算预检及正式台账展示，见[试点子块](docs/codebase/spread-pilot.md)、[前端子块](docs/codebase/frontend.md)、[后端路由](docs/codebase/backend.md)。 |
 | 最近核对 | 2026-12-02（聊天 Agent 模式：工具层、决策轮、会话层、开关，以及 Agent 工具规则迁入提示词版本锁，基准 `a30623e` 加本次改动）。2026-12-01（模型配置、预测记录页、让分试点只读台账与聊天提示词，基准 `a30623e` 加本次改动）。P5.1–P5.3 沿用 2026-11-18 核对。 |
 | 核对范围 | 2026-12-03（试点台账网页闭环）：核对 `spread_pilot/web.py`（新增）、`spread_pilot/prediction.py` 的 `prospective_issues`、`spread_pilot/ledger.py`、`routes/predictions.py`、`tests/test_predictions_web.py`（新增）、前端 `components/records/SpreadPilotCandidates.vue`（新增）、`SpreadPilotRecords.vue`、`components/stats/SpreadPilotScore.vue`（新增）、`StatisticsView.vue`、`api/spreadPilot.ts`、`types/spreadPilot.ts`、`docs/api/README.md`；更新 spread-pilot、frontend 子块与本块。此前 2026-12-02（受限联网 P2）：核对 `integrations/websearch.py`、`services/chat/tools.py` 的 `web_fact` 与 `WEB_KINDS`、`services/chat/agent.py` 的联网计数、`config.py` 的四个 `web_search_*`/`max_web_calls` 字段、`tests/test_chat_web.py`、`prompts/chat/modules/agent/chat_agent_v2.md` 与锁文件、`docs/api/README.md` 与 `local-addresses.local.md`；更新 chat、data-sources 子块与本块。2026-12-02：本次核对 `integrations/llm.py`（新增 `ToolCall`、`ModelTurn`、`request_json` 与三协议工具解析）、`services/chat/tools.py`、`services/chat/agent.py`、`services/chat/session.py`、`services/chat/service.py` 的两条入口与会话钉住、`schemas/chat.py` 的 `session_id`、`config.py` 的三个 Agent 字段、`tests/test_chat_agent.py`、`tests/test_chat_session.py`、`tests/test_memory_lifecycle.py` 的 `_build` 桩、`.env.example`、前端 `api/chat.ts` 与 `views/ChatView.vue` 的 `session_id` 传递、`prompts/chat/modules/agent/chat_agent_v1.md` 与提示词包的附加块（`ADDONS`、`addon`、`agent_prompt`、`_check_addons`）、`agent.py` 的 `rules`/`version`、锁文件的 `addons`；更新 chat 子块、本块与交接索引，其他模块未重新核对。2026-12-01：本次只核对 `spread_pilot/backtest.py`、`spread_pilot/__main__.py`、`tests/test_spread_pilot.py`、`Makefile` 与 docs 清理涉及的链接；更新 spread-pilot 子块、本块与 `docs/README.md`，其他模块未重新核对。之前 2026-11-18：嵌入、记忆仓储查询、召回、健康和聊天接入（storage、backend、chat 子块）。2026-11-17 数据库接入 P3、P4：后端 `models/memory.py`、迁移 `0002`、`repositories/memory.py`、`schemas/memory.py`、`routes/memory.py`、`router.py`、`services/memory/`（`parents.py`、`__main__.py`、`vector_init.py`）、`integrations/vectorstore.py`、`config.py` 的 Milvus 字段、`main.py` 的 Milvus 启动检查、`/health/storage`、测试隔离、`Makefile` 的 `memory-*`、`.env.example`、`pyproject.toml`/`uv.lock`；更新 storage、backend 子块，其他模块未重新核对。之前 2026-11-16 数据库接入 P2：后端 `db/`、`config.py` 数据库字段、`main.py` 启动检查、`/health/storage`、`migrations/`、`Makefile` 的 `db-*`、测试隔离；更新 storage、backend 子块，其他模块未重新核对。之前同日 P1：新建 storage 子块（`deploy/`、`scripts/check_storage.py`、`make storage-*`），backend 子块只改了相关几行；其他模块未重新核对。上一次：2026-11-15 main 合并审查：核对 `73d2400..50f5355` 差异，重点为聊天分析卡、数据源、流式断连、日志权限与前端调用方；修复所选平台缺玩法时跨平台补线的问题，更新 chat 子块。此前阶段 4.4 的代码地图拆分和其他模块历史核对见各子块；未重新全量核对 |
@@ -20,8 +21,8 @@
 | --- | --- | --- | --- |
 | 前端网站 | 用户看到的页面和操作入口（3D 启动页与比赛另见下一行） | 聊天、比赛与盘口、本机偏好、长期记忆可用。预测记录页可以保存清单、锁定、结算；效果统计先展示正式台账，演示须显式开启 | [前端子块](docs/codebase/frontend.md) |
 | 3D 启动页与沙盘比赛 | `/welcome` 3D 指挥室和 3v3 街机篮球 | 部分实现：启动页与进入流程可用，比赛可打完一场（第三轮：身体对抗、协防掏球、完美出手必进）；不支持触屏，未经真人试玩 | [启动页与比赛子块](docs/codebase/frontend-game.md) |
-| 后端服务 | 应用骨架、配置、健康检查、模型连接 | 部分实现：health、`/health/storage`、模型状态、`llm.py` 中转连接（思考强度可配置，代码默认 `high`，本机 `.env` 记为 `medium`，未重新核对）；数据库迁移到 `0002`（五张记忆表）、只读接口 `/memory`、Milvus 连接与 `/health/storage` 真实状态已实现；聊天可选召回与后台抽取（均默认关闭），记忆页可管理；正式预测保存和通用任务框架未实现 | [后端子块](docs/codebase/backend.md) |
-| 本机开发存储 | Docker 起 PostgreSQL + Milvus（含 etcd、MinIO），起停与检查 | 部分实现：`deploy/compose.dev.yml`（项目名 `doghunt-dev`，端口只绑本机）、`make storage-*`、`scripts/check_storage.py`（P1）；后端连 PostgreSQL、Alembic、`/health/storage`（P2）；五张记忆表（迁移 `0002`）、仓储、`GET /api/v1/memory`、`make memory-seed`（P3）；`pymilvus` 2.5.18、向量库封装、`make memory-init`、启动 Milvus 检查（P4），均在本机验证；嵌入、召回、写入与向量重建已接入；隔离 PostgreSQL 备份恢复已验证；已实测 BGE-M3 固定样例、独立 Milvus 以及 PostgreSQL 备份恢复→真实 Milvus 重建；独立复核和 P10 打包待做 | [本机开发存储子块](docs/codebase/storage.md) |
+| 后端服务 | 应用、配置、健康检查、模型连接 | 日常 FastAPI 在 Docker 中运行，读取原有 data/。存储接口报告 PostgreSQL 和 pgvector 状态。Compose 默认读取记忆、自动抽取默认关闭。 | [后端子块](docs/codebase/backend.md) |
+| 本机存储与 Docker | 日常启动网页、后端、PostgreSQL 17 + pgvector | 整库已恢复，迁移 0003 在新卷建立 1024 维精确搜索。日常组名 doghunt，网页入口只绑定本机。 | [存储子块](docs/codebase/storage.md) |
 | 聊天与提示词 | 聊天接口、拼资料、分析卡、提示词版本、Agent 模式 | 同一对话一次一条、不同对话并行（匿名请求不占名额，同会话重复提问 429）。服务端算分析卡，模型按卡解释。静态提示词 2678 字（版本锁管五个模块），送模型的上下文省略重复字段；回答里不写资料来源、等级与采集时间，平台名保留。Agent 工具规则另存为版本锁的附加块 `chat_agent_v3`（611 字，不并入静态哈希）：缺登记、块名不符或文件损坏时 `check` 与离线测试报错，Agent 路径在响应头前按 503 失败；内容与哈希不一致只记 warning，存档 `agent_prompt_locked` 标出。Agent 模式（`DOGHUNT_CHAT_AGENT_MODE`，默认关）先让模型调 9 个只读工具取数再作答（其中 `web_fact` 会联网，结果只用于判断、写进回答时不标来源）；带 `session_id` 且已选场时同一对话复用钉住的盘口快照，追问要先说明改了哪一条结论（未选场不钉，避免换队追问拿到上一队的比赛）；关闭时仍是单次调用 | [聊天子块](docs/codebase/chat.md) |
 | 外部数据与后台取数 | 盘口接口、更新后台取数、赛程比分与伤病效率 | 已实现：`/odds` 读快照与手动更新，更新后 `start_extras` 在后台取 BALLDONTLIE 赛程比分与整季比分、DunkAPI 伤病与球队效率，只用免费档；市场信号 | [外部数据子块](docs/codebase/data-sources.md) |
 | 全场让分试点 | 按日固定赛程、独立估计、赛前锁定、赛后结算、同样本对照和离线回测 | 网页与 CLI 写同一份 SQLite，共用 `prospective_issues`；清单和预测等待账本读写锁后重新核时，提交前越界即回滚。网页保留合规赛前盘口并在锁定时核对预览来源，区分采集、锁定和比分就绪状态。统计在赛果未齐时也展示覆盖率。`make backtest` 只读本地资料；已核对的盘口对照里方法误差高于市场。真实比赛日闭环和连续前瞻样本仍待验证 | [让分试点子块](docs/codebase/spread-pilot.md) |
@@ -35,7 +36,7 @@
 
 启动页链路：每个标签页首次打开任何地址 → 路由守卫转到 `/welcome` → `StartupView` 显示标题、进入按钮和模块菜单，并懒加载 `startup/stage` 绘制 3D 指挥室 → 点击“进入系统”前往原本要打开的地址，或从菜单、场景里的设备直接进入某个模块。启动页不套公共布局，停留期间不请求后端。
 
-网站当前链路：进入系统后，内页外壳 `AppShell` 通过 `stores/system.ts` 读一次后端连接、模型是否已配置和最新盘口快照（Vite 的 `/api` 转发 → FastAPI 的 `/api/v1/health`、`/model`、`/odds`，都是只读，不调用模型、不取新盘口）→ 顶部状态条显示这些读数（设置页也读取同一运行状态）。Vite 是本地开发和构建工具；FastAPI 是提供后端接口的 Python 框架。
+网站当前链路：进入系统后，内页外壳 `AppShell` 通过 `stores/system.ts` 读一次后端连接、模型是否已配置和最新盘口快照（Docker 用 Nginx、独立开发用 Vite 转发 `/api` → FastAPI 的 `/api/v1/health`、`/model`、`/odds`，都是只读，不调用模型、不取新盘口）→ 顶部状态条显示这些读数（设置页也读取同一运行状态）。Vite 是本地开发和构建工具；FastAPI 是提供后端接口的 Python 框架。
 
 演示数据链路：`preferences.demo` 统一控制比赛、记录、统计和记忆。真实盘口存在时比赛页优先显示真实数据。可从设置、提示带、顶部演示按钮或 Ctrl/⌘+K 修改。演示内容不发送给后端。
 
@@ -55,7 +56,7 @@
 
 - [前端](docs/codebase/frontend.md)：正式预测/复盘保存、赛果、真实统计、多人隔离和汇总分析待实现；旧版复盘填写/归档入口已退出当前路由。模型管理入口限本机开发模式。用户已确认保留自动演示，并要求三页界面、数据与交互一起切换到深色方案。2026-11-14 的样式取向是本地按使用者要求定的，未经项目负责人或美术评审。手机实机及低性能设备未验证。
 - [后端](docs/codebase/backend.md)：正式预测记录与通用任务恢复未实现；记忆召回和聊天后的自动写入已经接入并各自默认关闭，未调用付费模型验证抽取。
-- [本机开发存储](docs/codebase/storage.md)：可对当前 Milvus 别名重建索引，尚无切换新集合的重建流程；停用不单独写维护事件；嵌入的 `/health/storage` 只报告进程配置和加载状态，不联网；Milvus 不响应时该接口最多等 `DOGHUNT_MILVUS_TIMEOUT_SECONDS`（被停止时立即返回）；pymilvus 自带日志不经 `applog` 脱敏（RPC 失败时含 `127.0.0.1:19530`，目前没有 token）；P4 复核遗留 4 个低问题（load 进度查询的重试、恢复后的重连退避、大集合 load 超时、上述日志）；Milvus v2.5.27；MinIO 镜像不是官方 2.5 编排原配（原 tag 已拉不到）；Milvus 重启后约 1 分钟内 DDL 可能报 `node not match`，需重试。
+- [本机存储](docs/codebase/storage.md) 的日常库有 5 条分类、0 条旧笔记。换词找回笔记使用隔离样例验收，原阈值对部分无关问题也会返回结果。
 - [聊天](docs/codebase/chat.md)：新版提示词有离线校验，实际模型回答、耗时及计费 token 待复测。
 - [功能块](docs/codebase/blocks.md)：提示词内容是草稿，角色与分析方法待定义；指标程序、批量运行和结果记录未实现，未做真实模型调用。
 - [调用日志](docs/codebase/logs.md)：多个后端进程同时写同一天的日志没有加锁；`/logs` 页顶部位置栏显示“未知位置”（`StatusStrip` 只认启动页模块列表）。

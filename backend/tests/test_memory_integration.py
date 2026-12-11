@@ -47,7 +47,7 @@ from test_memory_store import schema_drift
 
 ENABLED = os.environ.get("DOGHUNT_TEST_INTEGRATION") == "1"
 TEST_DB_NAME = os.environ.get("DOGHUNT_TEST_DB_NAME", "doghunt_test")
-HEAD = "0002"
+HEAD = "0003"
 MEMORY_TABLES = {"memory_parents", "memory_children", "memory_usage", "memory_events", "memory_extractions"}
 
 
@@ -124,7 +124,20 @@ class PostgresIntegrationTests(unittest.TestCase):
         self.alembic("upgrade", "head")
         self.assertEqual(self.revision(), HEAD)
         self.assertEqual(self.memory_tables(), MEMORY_TABLES)
+        with db_session.session_scope() as session:
+            for table, source in (("memory_child_vectors", "memory_children"), ("memory_parent_vectors", "memory_parents")):
+                self.assertEqual(session.scalar(text(
+                    "SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
+                    "WHERE attrelid = to_regclass(:table) AND attname = 'embedding'"
+                ), {"table": table}), "vector(1024)")
+                self.assertEqual(session.scalar(text(
+                    "SELECT count(*) FROM pg_constraint WHERE conrelid = to_regclass(:table) "
+                    "AND confrelid = to_regclass(:source) AND confdeltype = 'c' AND contype = 'f'"
+                ), {"table": table, "source": source}), 1)
         self.alembic("downgrade", "-1")
+        self.assertEqual(self.revision(), "0002")
+        self.assertEqual(self.memory_tables(), MEMORY_TABLES)
+        self.alembic("downgrade", "0001")
         self.assertEqual(self.revision(), "0001")
         self.assertEqual(self.memory_tables(), set(), "downgrade 应删掉全部记忆表")
         self.alembic("upgrade", "head")
@@ -336,6 +349,12 @@ class PostgresIntegrationTests(unittest.TestCase):
         milvus_uri = os.environ.get("DOGHUNT_TEST_RESTORE_MILVUS_URI", "")
         if milvus_uri:
             self.recovery_milvus(milvus_uri)
+        else:
+            self.enterContext(patch.dict(os.environ, {
+                "DOGHUNT_VECTORSTORE_PROVIDER": "pgvector", "DOGHUNT_EMBEDDING_DIM": "1024",
+            }))
+            get_settings.cache_clear()
+            self.addCleanup(get_settings.cache_clear)
         self.addCleanup(vs.close_vector_store)
         self.fresh_memory_tables()
         with db_session.session_scope() as session:

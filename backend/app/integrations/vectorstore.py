@@ -1,6 +1,6 @@
 """向量库封装：业务代码只通过这里访问向量库，不直接 import pymilvus（开发文档第 8 节）。
 
-- `get_vector_store()` 按 `DOGHUNT_VECTORSTORE_PROVIDER` 返回 Milvus 实现或内存假实现（离线测试强制 fake）。
+- `get_vector_store()` 按 `DOGHUNT_VECTORSTORE_PROVIDER` 返回 pgvector、旧 Milvus 实现或内存假实现（离线测试强制 fake）。
 - pymilvus 只在第一次真正连接或建集合时懒导入；没装、导入慢都不影响应用启动。
 - 只用别名访问集合，不硬编码版本号；集合名 `<别名>_<版本>` 只在初始化（vector_init.py）里用。
 - Milvus 只放 Postgres 里 `status=active` 的子块，不存状态（D13）；正文也不进 Milvus。
@@ -731,7 +731,9 @@ def get_vector_store() -> VectorStore:
     with _store_lock:
         if _store is None or _store_settings is not settings:
             old = _store
-            _store = FakeVectorStore(settings) if settings.vectorstore_provider == "fake" else MilvusVectorStore(settings)
+            from app.integrations.pgvector_store import PgVectorStore
+            providers = {"fake": FakeVectorStore, "pgvector": PgVectorStore, "milvus": MilvusVectorStore}
+            _store = providers[settings.vectorstore_provider](settings)
             _store_settings = settings
         store = _store
     if old is not None:

@@ -6,6 +6,10 @@ Vue 负责页面；TypeScript 帮忙提前检查代码中的常见错误；Vite 
 
 项目用到的外部 API、后端接口、配置位置和地址变更维护方式，统一见 [API 地址清单](docs/api/README.md)。修改接口地址后使用 `$api-address-maintenance` 同步。
 
+## 本机 Docker
+
+在 Docker Desktop 启动 **doghunt** 组后打开 [DogHunt](http://127.0.0.1:5173)。首次创建和更新代码用 `make storage-up`。启停、运行配置、备份和持久化位置见 [Docker 使用说明](deploy/README.md)。
+
 ## 当前可以做什么
 
 当前配置：使用用户填写的项目独立 Key、`https://relay.example` 与 `gpt-6.2-sol`，真实网站后端已返回“项目模型连接成功。”。修改 `backend/.env` 后需重新加载后端；不读取或导入其他应用凭证。

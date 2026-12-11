@@ -1,6 +1,6 @@
 """Run the real PostgreSQL memory suite on a disposable loopback cluster.
 
-Requires PostgreSQL server/client tools in PATH, a non-root account, and the
+Requires PostgreSQL with pgvector installed and server/client tools in PATH, a non-root account, and the
 backend's locked dependencies already installed. Does not start Docker, read
 a daily database, or download models or dependencies.
 """
@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ("initdb", "pg_ctl", "createdb", "pg_dump", "pg_restore", "uv")
+TOOLS = ("pg_config", "initdb", "pg_ctl", "createdb", "pg_dump", "pg_restore", "uv")
 TEST_FILE = "test_memory_integration.py"
 
 
@@ -71,6 +71,10 @@ def main() -> int:
     missing = [tool for tool in TOOLS if shutil.which(tool) is None]
     if missing:
         print("Missing PostgreSQL test tools: " + ", ".join(missing), file=sys.stderr)
+        return 2
+    sharedir = subprocess.check_output(["pg_config", "--sharedir"], text=True).strip()
+    if not (Path(sharedir) / "extension" / "vector.control").exists():
+        print("This PostgreSQL installation needs pgvector for migration 0003.", file=sys.stderr)
         return 2
     if os.geteuid() == 0:
         print("Use a non-root account to test a disposable PostgreSQL cluster.", file=sys.stderr)

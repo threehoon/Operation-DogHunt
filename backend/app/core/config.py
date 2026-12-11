@@ -62,12 +62,13 @@ class Settings(BaseSettings):
     milvus_collection_version: str = Field(default="v1", pattern=r"^[A-Za-z0-9_]{1,32}$")
     # 启动时连一次 Milvus 并按需 load（最多等 1 秒，失败只记 warning）；离线测试强制关闭。
     milvus_startup_check: bool = True
-    vectorstore_provider: Literal["milvus", "fake"] = "milvus"
+    vectorstore_provider: Literal["pgvector", "milvus", "fake"] = "pgvector"
     # 向量维度，必须与 Milvus 集合一致（BGE-M3 为 1024）；不一致时初始化报错退出，不自动重建。
     embedding_dim: int = Field(default=1024, ge=1, le=32768)
     embedding_provider: Literal["local", "http", "fake"] = "local"
     embedding_model: str = "BAAI/bge-m3"
     embedding_device: Literal["cpu", "mps"] = "cpu"
+    embedding_wait_for_warmup: bool = False
     embedding_batch_size: int = Field(default=8, ge=1, le=256)
     embedding_max_tokens: int = Field(default=512, ge=1, le=8192)
     embedding_http_url: str = ""

@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.core.config import BACKEND_ROOT, get_settings
 from app.db import session as db_session
-from app.db.base import Base
+from app.db.base import Base, include_managed_table
 from app.models.memory import MemoryChild, MemoryEvent, MemoryExtraction, MemoryParent, MemoryUsage
 from app.repositories import memory as repo
 from app.services.memory import __main__ as cli
@@ -54,7 +54,7 @@ def schema_drift(connection) -> tuple[list, dict[str, tuple[set[str], set[str]]]
 
     autogenerate 不比较 CHECK 和部分索引的 WHERE，所以 CHECK 名单独按表比；WHERE 由各自的用例检查。
     """
-    diff = compare_metadata(MigrationContext.configure(connection, opts={"compare_type": True}), Base.metadata)
+    diff = compare_metadata(MigrationContext.configure(connection, opts={"compare_type": True, "include_name": include_managed_table}), Base.metadata)
     inspector = inspect(connection)
     checks = {}
     for table in Base.metadata.sorted_tables:
@@ -488,13 +488,16 @@ class MigrationTests(unittest.TestCase):
                 return set(inspect(db_session.get_engine()).get_table_names()) & MEMORY_TABLES
 
             command.upgrade(config, "head")
+            self.assertEqual(db_session.check_database().revision, "0003")
+            self.assertEqual(tables(), MEMORY_TABLES)
+            command.downgrade(config, "-1")
             self.assertEqual(db_session.check_database().revision, "0002")
             self.assertEqual(tables(), MEMORY_TABLES)
             command.downgrade(config, "-1")
             self.assertEqual(db_session.check_database().revision, "0001")
             self.assertEqual(tables(), set())
             command.upgrade(config, "head")
-            self.assertEqual(db_session.check_database().revision, "0002")
+            self.assertEqual(db_session.check_database().revision, "0003")
             self.assertEqual((root.level, root.handlers), (level, handlers))
             with db_session.get_engine().connect() as conn:
                 self.assertEqual(schema_drift(conn), ([], {}), "迁移出来的结构与模型不一致")

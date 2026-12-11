@@ -8,7 +8,7 @@ from sqlalchemy.engine import make_url
 
 import app.models  # noqa: F401  注册表模型
 from app.core.config import get_settings
-from app.db.base import Base
+from app.db.base import Base, include_managed_table
 
 config = context.config
 # 命令行跑迁移时按 alembic.ini 配日志；在后端或测试进程里调用时传 attributes["configure_logger"]=False，
@@ -33,6 +33,7 @@ def run_migrations_offline() -> None:
     context.configure(
         url=url,
         target_metadata=target_metadata,
+        include_name=include_managed_table,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         render_as_batch=_is_sqlite(url),
@@ -49,6 +50,7 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
+            include_name=include_managed_table,
             render_as_batch=_is_sqlite(url),  # SQLite 不支持大部分 ALTER，只在离线测试里用
             compare_type=True,
         )

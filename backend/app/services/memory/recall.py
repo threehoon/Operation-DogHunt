@@ -17,7 +17,7 @@ from app.integrations.vectorstore import MAX_SEARCH_LIMIT, VectorStoreError, get
 from app.models.memory import MemoryChild, utcnow
 from app.repositories import memory as repo
 
-RecallReason = Literal["disabled", "db_down", "milvus_down", "embedding_unavailable", "timeout", "empty", "error"]
+RecallReason = Literal["disabled", "db_down", "milvus_down", "pgvector_down", "embedding_unavailable", "timeout", "empty", "error"]
 
 _WORKERS = 2
 _pool = ThreadPoolExecutor(max_workers=_WORKERS, thread_name_prefix="memory-recall")
@@ -154,7 +154,7 @@ def _read(settings: Settings, question: str, event_id: str | None, deadline: flo
     except EmbeddingUnavailable:
         return replace(fallback, reason="embedding_unavailable")
     except VectorStoreError:
-        return replace(fallback, reason="milvus_down")
+        return replace(fallback, reason="pgvector_down" if settings.vectorstore_provider == "pgvector" else "milvus_down")
     except repo.DATABASE_UNAVAILABLE_ERRORS as exc:
         return fallback if _sql_timed_out(exc) else RecallResult(reason="db_down")
     except Exception:
