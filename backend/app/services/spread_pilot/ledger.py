@@ -7,11 +7,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, closing
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from .method import CUTOFF
-from .planning import (build_plan, compare_plan, effective_tipoff, index_odds, plan_precedes_cutoff, planned_game,
+from .planning import (build_plan, check_plan_deadline, compare_plan, effective_tipoff, index_odds, plan_precedes_cutoff, planned_game,
                        sample_status)
-from .prediction import prospective_record
+from .prediction import check_freeze_deadline, prospective_record
 from .settlement import resolve, summarize
 from .snapshots import Snapshot, timestamp
 
@@ -52,17 +53,18 @@ def _dump(payload: dict) -> str:
 
 
 @contextmanager
-def _connect(path: Path, *, write: bool = False, create: bool = False) -> Iterator[sqlite3.Connection]:
+def _connect(path: Path, *, transaction: Literal["IMMEDIATE", "EXCLUSIVE"] | None = None,
+             create: bool = False) -> Iterator[sqlite3.Connection]:
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
-    mode = "rwc" if create else "rw" if write else "ro"
+    mode = "rwc" if create else "rw" if transaction else "ro"
     with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True)) as db:
         db.execute("PRAGMA foreign_keys = ON")
         if create:
             db.executescript(_SCHEMA)
         with db:
-            if write:
-                db.execute("BEGIN IMMEDIATE")
+            if transaction:
+                db.execute(f"BEGIN {transaction}")
             yield db
 
 
@@ -96,9 +98,9 @@ def frozen_event_ids(path: Path, book: str, version: str) -> set[str]:
 
 
 def freeze(path: Path, prepared: dict, clock: Callable[[], datetime]) -> dict:
-    # Recheck after obtaining SQLite's writer lock, not just when computation started.
+    # Acquire the commit lock up front so a reader cannot delay commit past the deadline.
     prospective_record(prepared, clock())
-    with _connect(path, write=True, create=True) as db:
+    with _connect(path, transaction="EXCLUSIVE", create=True) as db:
         plan = _load_plan(db, prepared["book"], prepared["method_version"], prepared["game_day"])
         game = planned_game(plan, prepared["score_game_id"], prepared["home"], prepared["away"])
         cutoff = effective_tipoff(game, timestamp(prepared["starts_at"])) - CUTOFF
@@ -115,6 +117,7 @@ def freeze(path: Path, prepared: dict, clock: Callable[[], datetime]) -> dict:
             ))
         except sqlite3.IntegrityError as exc:
             raise ValueError("prediction already frozen for this book, method and game; existing record untouched") from exc
+        check_freeze_deadline(prepared, clock())
     return record
 
 
@@ -136,7 +139,7 @@ def show(path: Path, book: str, version: str, event_id: str) -> dict:
 
 
 def settle(path: Path, book: str, version: str, event_id: str, snapshot: Snapshot, clock: Callable[[], datetime]) -> dict:
-    with _connect(path, write=True) as db:
+    with _connect(path, transaction="IMMEDIATE") as db:
         record, existing = _find(db, book, version, event_id)
         if existing is not None:
             return {"status": "already_settled", "settlement": existing}
@@ -218,16 +221,19 @@ def dashboard(path: Path, book: str, version: str) -> dict:
 
 def plan_day(path: Path, snapshot: Snapshot, day: date, book: str, version: str,
              clock: Callable[[], datetime]) -> dict:
-    build_plan(snapshot, day, book, version, clock())
+    plan = build_plan(snapshot, day, book, version, clock())
     key = book, version, day.isoformat()
-    with _connect(path, write=True, create=True) as db:
-        plan = build_plan(snapshot, day, book, version, clock())
+    with _connect(path, transaction="EXCLUSIVE", create=True) as db:
+        now = clock()
+        check_plan_deadline(plan, now)
+        plan["planned_at"] = now.isoformat()
         if db.execute("SELECT 1 FROM prediction WHERE book = ? AND version = ? AND game_day = ? LIMIT 1", key).fetchone():
             raise ValueError("cannot plan after predictions have already been frozen for this book, method and day")
         try:
             db.execute("INSERT INTO day_plan VALUES (?, ?, ?, ?)", (*key, _dump(plan)))
         except sqlite3.IntegrityError as exc:
             raise ValueError("day plan already saved for this book, method and day; existing plan untouched") from exc
+        check_plan_deadline(plan, clock())
     return plan
 
 

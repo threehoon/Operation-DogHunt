@@ -95,4 +95,3 @@
 - 违反或缺少的规则：chat_output_v7（要求因素表带「资料」列、引用来源）、chat_sources_v6（要求写出等级与采集时间）、chat_odds_v11（要求写采集时间与 updated_at）；用户明确不需要这些，只要结论和理由
 - 提示词版本：a77d1d04cb67
 - 状态：已改版（chat_sources_v7、chat_odds_v12、chat_output_v8、chat_agent_v3）
-

@@ -33,8 +33,6 @@ def build_plan(snapshot: Snapshot, day: date, book: str, version: str, now: date
         if eastern_day(tip) != day:
             raise ValueError(f"tipoff date differs from the schedule date for game {game['id']}")
         cutoff = tip - CUTOFF
-        if now >= cutoff:
-            raise PlanUnavailable("plan_window_closed", f"plan must be saved before the first freeze window opens: game {game['id']}")
         matchup = game["home"], game["away"]
         if matchup in matchups:
             raise ValueError("ambiguous schedule: multiple games for the same home and away teams")
@@ -45,8 +43,19 @@ def build_plan(snapshot: Snapshot, day: date, book: str, version: str, now: date
             "cutoff_at": cutoff.isoformat(), "lock_closes_at": (cutoff + LOCK_WINDOW).isoformat(),
         })
     games.sort(key=lambda game: (timestamp(game["starts_at"]), game["score_game_id"]))
-    return {"game_day": day_text, "book": book, "method_version": version,
+    plan = {"game_day": day_text, "book": book, "method_version": version,
             "planned_at": now.isoformat(), "source": snapshot.reference(), "games": games}
+    check_plan_deadline(plan, now)
+    return plan
+
+
+def check_plan_deadline(plan: dict, now: datetime) -> None:
+    if eastern_day(now).isoformat() != plan["game_day"] or timestamp(plan["source"]["capture_completed_at"]) > now:
+        raise ValueError("plan needs a verified season snapshot for the current Eastern game day")
+    if plan["games"]:
+        first = plan["games"][0]  # build_plan sorts games by tipoff.
+        if now >= timestamp(first["cutoff_at"]):
+            raise PlanUnavailable("plan_window_closed", f"plan must be saved before the first freeze window opens: game {first['score_game_id']}")
 
 
 def planned_game(plan: dict | None, score_game_id: int | None, home: str, away: str) -> dict | None:

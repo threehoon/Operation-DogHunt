@@ -587,6 +587,21 @@ class SpreadTests(unittest.TestCase):
             self.assertEqual(client.post(url, json={}).status_code, 405)
             self.assertEqual(self.db.read_bytes(), before)
 
+    def test_deadline_crossed_during_insert_rolls_back(self):
+        source = self.plan_source()
+        day = date.fromisoformat(DAY)
+        times = iter([CAPTURE, CAPTURE, CUTOFF])
+        with self.assertRaisesRegex(ValueError, "before the first freeze window"):
+            ledger.plan_day(self.db, source, day, BOOK, VERSION, lambda: next(times))
+        self.assertIsNone(ledger.saved_plan(self.db, day, BOOK, VERSION))
+
+        ledger.plan_day(self.db, source, day, BOOK, VERSION, lambda: CAPTURE)
+        closes = TIP - timedelta(minutes=45)
+        times = iter([closes, closes, closes + timedelta(microseconds=1)])
+        with self.assertRaisesRegex(ValueError, "freeze only between"):
+            ledger.freeze(self.db, self.prepared(), lambda: next(times))
+        self.assertEqual(ledger.dashboard(self.db, BOOK, VERSION)["records"], [])
+
     def test_reconciliation_uses_the_clock_before_reading_concurrent_freeze(self):
         source = self.plan_source()
         day = datetime.fromisoformat(DAY).date()
@@ -601,7 +616,7 @@ class SpreadTests(unittest.TestCase):
             nonlocal now
             with connect(*args, **kwargs) as db:
                 yield db
-            if not kwargs.get("write"):
+            if not kwargs.get("transaction"):
                 ledger.freeze(self.db, prepared, lambda: last_valid)
                 now += timedelta(microseconds=1)
 

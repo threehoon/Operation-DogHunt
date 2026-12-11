@@ -6,6 +6,7 @@
 """
 
 import sqlite3
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from app.integrations.odds import PROJECT_ROOT
 from . import ledger
 from .method import CUTOFF, LOCK_WINDOW, QUOTE_WINDOW, VERSION
 from .planning import PlanUnavailable, build_plan, effective_tipoff
-from .prediction import prepare, prospective_issues
+from .prediction import FreezeUnavailable, prepare, prospective_issues
 from .settlement import resolve
 from .snapshots import Snapshot, eastern_day, final_scores, find_event, list_events, load_snapshot, same_match, season_games, timestamp
 
@@ -264,9 +265,10 @@ def candidates(ledger_path: Path, book: str, now: datetime, *,
     return payload
 
 
-def freeze(ledger_path: Path, book: str, event_id: str, now: datetime, *,
+def freeze(ledger_path: Path, book: str, event_id: str, clock: Callable[[], datetime], *,
            odds_root: Path | None = None, season_root: Path | None = None,
            expected_sources: tuple[str, str] | None = None) -> dict:
+    now = clock()
     odds_archive = _odds_snapshots(odds_root)
     if not odds_archive:
         raise LookupError("no_saved_odds_snapshot")
@@ -291,7 +293,9 @@ def freeze(ledger_path: Path, book: str, event_id: str, now: datetime, *,
         if expected_sources != (odds_source["sha256"], season_source["sha256"]):
             raise LookupError("candidate_sources_changed")
     try:
-        return ledger.freeze(ledger_path, prepared, lambda: now)
+        return ledger.freeze(ledger_path, prepared, clock)
+    except FreezeUnavailable as exc:
+        raise LookupError(exc.reason) from None
     except ValueError as exc:
         if "already frozen" in str(exc):
             raise LookupError("already_frozen") from None
@@ -334,13 +338,13 @@ def settle(ledger_path: Path, book: str, event_id: str, now: datetime, *,
         raise LookupError("settle_refused") from None
 
 
-def save_plan(ledger_path: Path, book: str, day: date, now: datetime, *,
+def save_plan(ledger_path: Path, book: str, day: date, clock: Callable[[], datetime], *,
               season_root: Path | None = None) -> dict:
     season = latest_season_snapshot(season_root)
     if season is None:
         raise LookupError("no_saved_season_snapshot")
     try:
-        return ledger.plan_day(ledger_path, season, day, book, VERSION, lambda: now)
+        return ledger.plan_day(ledger_path, season, day, book, VERSION, clock)
     except PlanUnavailable as exc:
         raise LookupError(exc.reason) from None
     except ValueError as exc:

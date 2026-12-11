@@ -2,8 +2,11 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event
 from unittest import mock
 
 from app.services.spread_pilot import ledger, web
@@ -86,7 +89,7 @@ class PilotWebTests(unittest.TestCase):
         """存一份覆盖当日、带开赛时间的赛程快照，并把清单写进台账。"""
         self.save_season(season(at=CUTOFF - timedelta(minutes=30), through=DAY,
                                 games=history() + [game(status=TIP.isoformat())]))
-        return web.save_plan(self.db, BOOK, date(2026, 11, 21), now, season_root=self.season_root)
+        return web.save_plan(self.db, BOOK, date(2026, 11, 21), lambda: now, season_root=self.season_root)
 
     def candidates(self, now=CUTOFF):
         return web.candidates(self.db, BOOK, now, odds_root=self.odds_root, season_root=self.season_root)
@@ -191,7 +194,7 @@ class CandidateTests(PilotWebTests):
     def test_a_frozen_game_is_no_longer_offered_for_freezing(self):
         self.save_pair()
         self.save_plan()
-        web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+        web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
         event = self.candidates()["events"][0]
         self.assertEqual(event["phase"], "frozen")
         self.assertEqual(event["blocked"], [])
@@ -202,7 +205,7 @@ class WriteTests(PilotWebTests):
         row, = self.candidates(now)["events"]
         self.assertEqual(row["phase"], "ready")
         self.assertEqual(row["quote"]["home_handicap"], -3.5)
-        record = web.freeze(self.db, BOOK, EVENT, now, odds_root=self.odds_root, season_root=self.season_root,
+        record = web.freeze(self.db, BOOK, EVENT, lambda: now, odds_root=self.odds_root, season_root=self.season_root,
                             expected_sources=(original_odds.sha256, original_season.sha256))
         self.assertEqual(record["score_game_id"], 999)
         stored, = ledger.dashboard(self.db, BOOK, VERSION)["records"]
@@ -213,7 +216,7 @@ class WriteTests(PilotWebTests):
         planned_tip = TIP - timedelta(minutes=10)
         original_season = self.save_season(season(at=CUTOFF - timedelta(minutes=35), through=DAY,
                                                   games=history() + [game(status=planned_tip.isoformat())]))
-        web.save_plan(self.db, BOOK, date.fromisoformat(DAY), CUTOFF - timedelta(minutes=30),
+        web.save_plan(self.db, BOOK, date.fromisoformat(DAY), lambda: CUTOFF - timedelta(minutes=30),
                       season_root=self.season_root)
         original_odds = self.save_odds(odds(at=CUTOFF - timedelta(minutes=18)))
         self.save_season(season(at=CUTOFF - timedelta(minutes=6), games=history() + [game(game_id=1000)]),
@@ -248,7 +251,7 @@ class WriteTests(PilotWebTests):
         row, = self.candidates()["events"]
         self.assertEqual(row["phase"], "blocked")
         with self.assertRaises(LookupError):
-            web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+            web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
         self.assertEqual(ledger.dashboard(self.db, BOOK, VERSION)["records"], [])
 
     def test_archive_refuses_a_known_game_moved_to_another_day(self):
@@ -266,7 +269,7 @@ class WriteTests(PilotWebTests):
         row, = self.candidates()["events"]
         self.assertEqual(row["phase"], "blocked")
         with self.assertRaises(LookupError):
-            web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+            web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
         self.assertEqual(ledger.dashboard(self.db, BOOK, VERSION)["records"], [])
 
     def test_an_older_review_cannot_silently_lock_a_different_quote(self):
@@ -274,7 +277,7 @@ class WriteTests(PilotWebTests):
         plan = self.save_plan()
         self.save_odds(odds(at=CUTOFF - timedelta(minutes=4), home_handicap=-8.5), name="new-pregame")
         with self.assertRaisesRegex(LookupError, "candidate_sources_changed"):
-            web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root,
+            web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF, odds_root=self.odds_root, season_root=self.season_root,
                        expected_sources=(original.sha256, plan["source"]["sha256"]))
         self.assertEqual(ledger.dashboard(self.db, BOOK, VERSION)["records"], [])
 
@@ -287,7 +290,7 @@ class WriteTests(PilotWebTests):
         row = self.candidates(now)["events"][0]
         self.assertEqual(row["phase"], "ready")
         self.assertEqual(row["quote"]["home_handicap"], -3.5)
-        record = web.freeze(self.db, BOOK, EVENT, now, odds_root=self.odds_root, season_root=self.season_root)
+        record = web.freeze(self.db, BOOK, EVENT, lambda: now, odds_root=self.odds_root, season_root=self.season_root)
         self.assertEqual(record["sources"]["odds"]["sha256"], original.sha256)
         self.assertEqual(record["sources"]["season"]["sha256"], plan["source"]["sha256"])
         stored = ledger.dashboard(self.db, BOOK, VERSION)["records"]
@@ -297,7 +300,7 @@ class WriteTests(PilotWebTests):
     def test_freeze_writes_once_and_refuses_a_duplicate(self):
         self.save_pair()
         self.save_plan()
-        record = web.freeze(self.db, BOOK, EVENT, CUTOFF,
+        record = web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF,
                             odds_root=self.odds_root, season_root=self.season_root)
         self.assertEqual(record["cohort"], "prospective")
         self.assertEqual(record["frozen_at"], CUTOFF.isoformat())
@@ -305,20 +308,20 @@ class WriteTests(PilotWebTests):
         stored = ledger.dashboard(self.db, BOOK, VERSION)
         self.assertEqual(len(stored["records"]), 1)
         with self.assertRaises(LookupError) as caught:
-            web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+            web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
         self.assertEqual(str(caught.exception), "already_frozen")
         self.assertIn("已经锁定过了", web.explain(["already_frozen"]))
 
     def test_freeze_without_a_saved_snapshot_says_where_to_go(self):
         with self.assertRaises(LookupError) as caught:
-            web.freeze(self.db, BOOK, EVENT, CUTOFF,
+            web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF,
                        odds_root=self.odds_root, season_root=self.season_root)
         self.assertEqual(str(caught.exception), "no_saved_odds_snapshot")
 
     def test_freeze_without_a_day_plan_is_refused(self):
         self.save_pair()
         with self.assertRaises(LookupError) as caught:
-            web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+            web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
         self.assertEqual(str(caught.exception), "plan_missing")
         self.assertIn("保存今日清单", web.explain(["plan_missing"]))
         self.assertEqual(ledger.dashboard(self.db, BOOK, VERSION)["records"], [])
@@ -344,7 +347,7 @@ class WriteTests(PilotWebTests):
     def test_settle_before_the_snapshot_covers_the_tipoff_names_the_next_step(self):
         self.save_pair()
         self.save_plan()
-        web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+        web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
         self.save_season(season(at=AFTER), name="20261122T0600Z-cccc")
         with self.assertRaises(LookupError) as caught:
             web.settle(self.db, BOOK, EVENT, TIP, season_root=self.season_root)
@@ -355,7 +358,7 @@ class WriteTests(PilotWebTests):
     def test_readiness_follows_the_saved_score_without_settling(self):
         self.save_pair()
         self.save_plan()
-        web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+        web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
         def records():
             return ledger.dashboard(self.db, BOOK, VERSION)["records"]
         self.assertEqual(web.settlement_readiness(records(), AFTER, season_root=self.season_root)["score_status"],
@@ -372,7 +375,7 @@ class WriteTests(PilotWebTests):
     def test_settle_is_pending_until_the_result_is_in_the_snapshot(self):
         self.save_pair()
         self.save_plan()
-        web.freeze(self.db, BOOK, EVENT, CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
+        web.freeze(self.db, BOOK, EVENT, lambda: CUTOFF, odds_root=self.odds_root, season_root=self.season_root)
         self.save_season(season(at=AFTER), name="20261122T0600Z-cccc")
         self.assertEqual(web.settle(self.db, BOOK, EVENT, AFTER, season_root=self.season_root)["status"], "pending")
 
@@ -393,35 +396,103 @@ class WriteTests(PilotWebTests):
     def test_plan_needs_a_snapshot_for_today(self):
         self.save_season(season(through="2026-11-20"))
         with self.assertRaises(LookupError) as caught:
-            web.save_plan(self.db, BOOK, TIP.date(), CAPTURE - timedelta(minutes=30), season_root=self.season_root)
+            web.save_plan(self.db, BOOK, TIP.date(), lambda: CAPTURE - timedelta(minutes=30), season_root=self.season_root)
         self.assertEqual(str(caught.exception), "plan_not_available")
 
     def test_plan_is_saved_once(self):
         day = datetime(2026, 11, 21, 15, tzinfo=timezone.utc)
         self.save_season(season(at=day, through=DAY, games=history() + [game(status=TIP.isoformat())]))
-        plan = web.save_plan(self.db, BOOK, day.date(), day, season_root=self.season_root)
+        plan = web.save_plan(self.db, BOOK, day.date(), lambda: day, season_root=self.season_root)
         self.assertEqual(plan["game_day"], DAY)
         self.assertEqual(plan["games"][0]["home"], HOME)
         with self.assertRaises(LookupError) as caught:
-            web.save_plan(self.db, BOOK, day.date(), day, season_root=self.season_root)
+            web.save_plan(self.db, BOOK, day.date(), lambda: day, season_root=self.season_root)
         self.assertEqual(str(caught.exception), "plan_already_saved")
 
 
+def make_client(ledger_path=None):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api.router import api_router
+
+    app = FastAPI()
+    app.include_router(api_router, prefix="/api/v1")
+    if ledger_path is not None:
+        from app.core.config import Settings, get_settings
+        settings = Settings(_env_file=None, spread_pilot_ledger_path=ledger_path, spread_pilot_book=BOOK)
+        app.dependency_overrides[get_settings] = lambda: settings
+    return TestClient(app)
+
+
+class DeadlineRouteTests(PilotWebTests):
+    def setUp(self):
+        super().setUp()
+        self.odds_root = self.root / "data" / "odds"
+        self.season_root = self.root / "data" / "season"
+
+    def post_across_deadline(self, path, body, before, after, blocker_kind):
+        # Wait for the actual transaction attempt before moving the test clock.
+        self.db.parent.mkdir(exist_ok=True)
+        original_connect = sqlite3.connect
+        attempting_write = Event()
+        clock = mock.Mock(return_value=before)
+
+        def connect(*args, **kwargs):
+            db = original_connect(*args, **kwargs)
+
+            def trace(statement):
+                if statement in {"BEGIN IMMEDIATE", "BEGIN EXCLUSIVE"}:
+                    attempting_write.set()
+
+            db.set_trace_callback(trace)
+            return db
+
+        with closing(original_connect(self.db)) as blocker, make_client(self.db) as client:
+            blocker.executescript(ledger._SCHEMA)
+            blocker.execute("BEGIN IMMEDIATE" if blocker_kind == "writer" else "BEGIN")
+            blocker.execute("SELECT COUNT(*) FROM day_plan").fetchone()
+            with (mock.patch.object(web, "PROJECT_ROOT", self.root),
+                  mock.patch("app.api.routes.predictions._utc_now", clock),
+                  mock.patch.object(sqlite3, "connect", connect),
+                  ThreadPoolExecutor(max_workers=1) as worker):
+                pending = worker.submit(client.post, "/api/v1/predictions/spread-pilot/" + path, json=body)
+                try:
+                    self.assertTrue(attempting_write.wait(3), "request did not reach the write lock")
+                    clock.return_value = after
+                finally:
+                    blocker.rollback()
+                return pending.result(timeout=5)
+
+    def test_plan_at_deadline_after_waiting_for_lock_leaves_no_plan(self):
+        self.save_season(season(at=CAPTURE, through=DAY, games=[game(status=TIP.isoformat())]))
+        for kind in ("reader", "writer"):
+            with self.subTest(blocker=kind):
+                response = self.post_across_deadline("plan", {"day": DAY}, CUTOFF - timedelta(seconds=1), CUTOFF, kind)
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertIn(web.BLOCKED_TEXT["plan_window_closed"], response.json()["detail"])
+                self.assertIsNone(ledger.saved_plan(self.db, date.fromisoformat(DAY), BOOK, VERSION))
+
+    def test_freeze_after_deadline_waiting_for_lock_leaves_no_prediction(self):
+        self.save_pair()
+        self.save_plan()
+        closes = CUTOFF + timedelta(minutes=15)
+        for kind in ("reader", "writer"):
+            with self.subTest(blocker=kind):
+                response = self.post_across_deadline(f"games/{EVENT}/freeze", {}, closes,
+                                                     closes + timedelta(microseconds=1), kind)
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertIn(web.BLOCKED_TEXT["outside_lock_window"], response.json()["detail"])
+                dashboard = ledger.dashboard(self.db, BOOK, VERSION)
+                self.assertEqual(dashboard["records"], [])
+                self.assertEqual(dashboard["freeze_coverage"], {"planned": 1, "frozen": 0, "rate": 0.0})
+
+
 class RouteTests(unittest.TestCase):
-    def client(self):
-        from fastapi import FastAPI
-        from fastapi.testclient import TestClient
-
-        from app.api.router import api_router
-
-        app = FastAPI()
-        app.include_router(api_router, prefix="/api/v1")
-        return TestClient(app)
-
     def test_candidates_are_served_without_caching(self):
         payload = {"events": [], "reasons": ["no_saved_odds_snapshot"]}
         with mock.patch.object(web, "candidates", lambda *args, **kwargs: payload):
-            with self.client() as client:
+            with make_client() as client:
                 response = client.get("/api/v1/predictions/spread-pilot/candidates")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), payload)
@@ -432,7 +503,7 @@ class RouteTests(unittest.TestCase):
             raise OSError("归档目录读不了")
 
         with mock.patch.object(web, "candidates", broken):
-            with self.client() as client:
+            with make_client() as client:
                 response = client.get("/api/v1/predictions/spread-pilot/candidates")
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.headers["cache-control"], "no-store")
@@ -442,7 +513,7 @@ class RouteTests(unittest.TestCase):
             raise LookupError("outside_lock_window")
 
         with mock.patch.object(web, "freeze", refused):
-            with self.client() as client:
+            with make_client() as client:
                 response = client.post("/api/v1/predictions/spread-pilot/games/nba-event/freeze")
         self.assertEqual(response.status_code, 422)
         self.assertIn("不在锁定窗口", response.json()["detail"])
@@ -453,7 +524,7 @@ class RouteTests(unittest.TestCase):
             raise sqlite3.OperationalError("database is locked")
 
         with mock.patch.object(web, "freeze", broken):
-            with self.client() as client:
+            with make_client() as client:
                 response = client.post("/api/v1/predictions/spread-pilot/games/nba-event/freeze")
         self.assertEqual(response.status_code, 503)
         self.assertIn("暂时无法写入", response.json()["detail"])
@@ -461,7 +532,7 @@ class RouteTests(unittest.TestCase):
     def test_a_freezed_game_returns_the_record(self):
         record = {"event_id": EVENT, "cohort": "prospective"}
         with mock.patch.object(web, "freeze", lambda *args, **kwargs: record):
-            with self.client() as client:
+            with make_client() as client:
                 response = client.post("/api/v1/predictions/spread-pilot/games/nba-event/freeze")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), record)
@@ -471,7 +542,7 @@ class RouteTests(unittest.TestCase):
             raise LookupError("plan_missing")
 
         with mock.patch.object(web, "freeze", refused):
-            with self.client() as client:
+            with make_client() as client:
                 response = client.post("/api/v1/predictions/spread-pilot/games/nba-event/freeze")
         self.assertEqual(response.status_code, 422)
         self.assertIn("保存今日清单", response.json()["detail"])
@@ -483,7 +554,7 @@ class RouteTests(unittest.TestCase):
             raise KeyError("lock_closes_at")
 
         with mock.patch.object(web, "freeze", broken):
-            with self.client() as client:
+            with make_client() as client:
                 response = client.post("/api/v1/predictions/spread-pilot/games/nba-event/freeze")
         self.assertEqual(response.status_code, 503)
         self.assertIn("暂时无法写入", response.json()["detail"])
@@ -491,13 +562,13 @@ class RouteTests(unittest.TestCase):
 
     def test_a_broken_read_is_a_503_that_is_not_cached(self):
         with mock.patch("app.api.routes.predictions.dashboard", side_effect=sqlite3.DatabaseError("file is not a database")):
-            with self.client() as client:
+            with make_client() as client:
                 response = client.get("/api/v1/predictions/spread-pilot")
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.headers["cache-control"], "no-store")
 
     def test_plan_rejects_a_day_that_is_not_a_date(self):
-        with self.client() as client:
+        with make_client() as client:
             response = client.post("/api/v1/predictions/spread-pilot/plan", json={"day": "today"})
         self.assertEqual(response.status_code, 422)
 

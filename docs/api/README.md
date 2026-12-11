@@ -24,7 +24,7 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 
 网页的公开供应商预设及协议见 [ModelSettings.vue](../../frontend/src/components/settings/ModelSettings.vue)。预设只填表单，不访问供应商；实际使用的根地址可以在保存前调整。阿里云百炼、LINK42 和自定义项需要填写供应商给出的地址。
 
-想在一份文档里查看模型真实地址和其他 API 的完整地址，请打开本机完整清单 [local-addresses.local.md](local-addresses.local.md)；该文件同时收录中转、The Odds API、BALLDONTLIE、DunkAPI 与内部接口，被 Git 忽略，其他人克隆仓库后不会自带。共享文档里的 `https://relay.example` 是脱敏占位符，不能用于连接。项目不读取 Codex 或其他应用的模型配置。
+想在一份文档里查看模型真实地址和其他 API 的完整地址，请打开本机完整清单 `docs/api/local-addresses.local.md`；该文件同时收录中转、The Odds API、BALLDONTLIE、DunkAPI 与内部接口，被 Git 忽略，其他人克隆仓库后不会自带。共享文档里的 `https://relay.example` 是脱敏占位符，不能用于连接。项目不读取 Codex 或其他应用的模型配置。
 
 ## 参数、认证和触发方式
 

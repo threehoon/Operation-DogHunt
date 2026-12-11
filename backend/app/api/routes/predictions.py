@@ -102,13 +102,17 @@ def spread_pilot_candidates(response: Response, settings: Annotated[Settings, De
                             headers=dict(NO_STORE)) from None
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 @router.post("/spread-pilot/plan")
 def save_spread_plan(request: PlanRequest, response: Response,
                      settings: Annotated[Settings, Depends(get_settings)]) -> dict:
     """固定今天的比赛清单；之后锁定的场次才算正式样本。"""
     response.headers["Cache-Control"] = "no-store"
     return _writes(lambda: web.save_plan(settings.spread_pilot_ledger_path, settings.spread_pilot_book,
-                                        request.day, datetime.now(timezone.utc)))
+                                        request.day, _utc_now))
 
 
 @router.post("/spread-pilot/games/{event_id}/freeze")
@@ -120,7 +124,7 @@ def freeze_spread_game(event_id: str, response: Response,
     expected = request.expected_sources if request else None
     sources = (expected.odds_sha256, expected.season_sha256) if expected else None
     return _writes(lambda: web.freeze(settings.spread_pilot_ledger_path, settings.spread_pilot_book,
-                                      event_id, datetime.now(timezone.utc), expected_sources=sources))
+                                      event_id, _utc_now, expected_sources=sources))
 
 
 @router.post("/spread-pilot/games/{event_id}/settle")

@@ -70,14 +70,25 @@ def prepare(odds: Snapshot, season: Snapshot | None, event_id: str, book: str, n
     }
 
 
+_OUTSIDE_WINDOW = ("outside_lock_window", "freeze only between 60 and 45 minutes before tipoff")
+
+
+def _in_lock_window(cutoff: datetime, now: datetime) -> bool:
+    return cutoff <= now <= cutoff + LOCK_WINDOW
+
+
+def check_freeze_deadline(prepared: dict, now: datetime) -> None:
+    if not _in_lock_window(timestamp(prepared["cutoff_at"]), now):
+        raise FreezeUnavailable(*_OUTSIDE_WINDOW)
+
+
 def prospective_issues(prepared: dict, now: datetime) -> list[tuple[str, str]]:
     """锁定合规判据的唯一出处：CLI 抛错与网页提示都从这里取，避免两处规则漂移。"""
     cutoff = timestamp(prepared["cutoff_at"])
     odds_completion = prepared["sources"]["odds"]["capture_completed_at"]
     season = prepared["sources"]["season"]
     checks = (
-        (not cutoff <= now <= cutoff + LOCK_WINDOW, "outside_lock_window",
-         "freeze only between 60 and 45 minutes before tipoff"),
+        (not _in_lock_window(cutoff, now), *_OUTSIDE_WINDOW),
         (timestamp(prepared["as_of"]) != cutoff, "sources_not_reread",
          "re-read sources after the analysis cutoff before freezing"),
         (not odds_completion, "odds_capture_unknown",
@@ -94,9 +105,15 @@ def prospective_issues(prepared: dict, now: datetime) -> list[tuple[str, str]]:
     return [(code, message) for failed, code, message in checks if failed]
 
 
+class FreezeUnavailable(ValueError):
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 def prospective_record(prepared: dict, now: datetime) -> dict:
     issues = prospective_issues(prepared, now)
     if issues:
-        raise ValueError(issues[0][1])
+        raise FreezeUnavailable(*issues[0])
     return {**{k: v for k, v in prepared.items() if k != "diagnostic"},
             "cohort": "prospective", "frozen_at": now.isoformat()}
