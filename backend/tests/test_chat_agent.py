@@ -5,6 +5,7 @@ import asyncio
 import json
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -433,11 +434,16 @@ class ReviewRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("没有取回市场信号", result["data"]["note"])
 
     def test_missing_odds_file_is_reported_not_raised(self):
-        result = tools.run("backtest", {"odds": ["odds/nope/snapshot.json"]}, payload())
-        self.assertFalse(result["ok"])
-        self.assertIn("读取本地文件失败", result["error"])
-        folder = tools.run("backtest", {"odds": ["odds"]}, payload())
-        self.assertFalse(folder["ok"])
+        with TemporaryDirectory() as directory, patch.object(tools, "DATA_ROOT", Path(directory)):
+            season = Path(directory) / "season"
+            season.mkdir()
+            (season / "season.json").write_text('{"games": []}', encoding="utf-8")
+            (Path(directory) / "odds").mkdir()
+            result = tools.run("backtest", {"odds": ["odds/nope/snapshot.json"]}, payload())
+            self.assertFalse(result["ok"])
+            self.assertIn("读取本地文件失败", result["error"])
+            folder = tools.run("backtest", {"odds": ["odds"]}, payload())
+            self.assertFalse(folder["ok"])
 
     async def test_incomplete_decision_response_is_an_error(self):
         from app.integrations import llm

@@ -5,7 +5,7 @@
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | backend |
-| 核对日期 | 2026-12-01（模型管理、三种模型协议及让分台账只读接口，基准 `a30623e` 加本次改动）。其他范围沿用历史核对。 |
+| 核对日期 | 2026-12-05 仅复核试点路由（`bebf959` 加本轮未提交改动）；模型管理和三种模型协议沿用 2026-12-01 核对。其他范围沿用历史记录。 |
 | 核对范围 | 应用骨架（`main.py`、`core/config.py`、`api/router.py`）、健康检查和模型状态路由、`schemas/`、`integrations/llm.py`、预留目录、`pyproject.toml`、`.env.example`、`Makefile`；聊天、数据源、功能块、日志各自见下级子块；本机 `backend/.env` 的实际值未核对 |
 | 实现状态 | 部分实现：FastAPI 应用、健康检查（含存储就绪检查，Milvus 为真实状态）、模型连接、聊天、盘口和后台取数、调用日志已实现；数据库迁移到 `0002`（五张记忆表）、记忆读写接口和 Milvus 连接已实现；记忆召回与自动抽取均默认关闭；正式预测保存和通用任务框架未实现 |
 | 验证程度 | 2026-11-17 本轮运行验证（P4 复核修复后，实现方运行的 `coding_check`）：302 项离线测试通过（10 项集成默认跳过），真实 Postgres 集成 6 项、真实 Milvus 集成 4 项通过；真实模型和真实外部 API 只有历史记录，本轮未调用 |
@@ -17,7 +17,7 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 - 长期记忆列表、详情和管理动作（编辑、确认、停用、忘记、恢复）；聊天召回与异步抽取各自默认关闭。写入、维护与重建见[存储子块](storage.md)；
 - 经中转站调用模型的聊天；
 - 盘口快照读取和手动更新，以及更新后在后台补取赛程、伤病、实力和效率；
-- `GET /api/v1/predictions/spread-pilot` 读取本机 SQLite 的 [全场让分台账](spread-pilot.md)，按清单合格样本汇总。路径、平台由 `Settings.spread_pilot_ledger_path`、`spread_pilot_book` 配置。
+- `GET /api/v1/predictions/spread-pilot` 读取本机 SQLite 的 [全场让分台账](spread-pilot.md)，按清单合格样本汇总；`include_score_status=true` 加入未结算场次的比分就绪状态。候选与锁定共用本地赛前快照选择；浏览器锁定提交两份来源指纹，若已变化则拒绝写入。路径、平台由 `Settings.spread_pilot_ledger_path`、`spread_pilot_book` 配置。
 - `GET /api/v1/predictions/calibration` 按把握档位（高/中/低 × 让分、总分）给出样本、胜负走、命中率与平均误差：读 `data/traces/*.json` 的分析卡与 `data/season/*/season.json` 的最终比分，只读、不改台账，响应带 `Cache-Control: no-store`（成功与 503 都带），读取失败 503；`counts.settled` 是样本条数、`counts.games` 是场次。实现见 [services/calibration.py](../../backend/app/services/calibration.py)。
 - `GET /api/v1/chat/usage` 返回聊天用量面板数据：读 `data/traces/*.json` 里最近 50 次完成的回答，算平均与最慢耗时、首字延迟、输入输出 token、各工具调用次数；配置了 `chat_price_*_per_million` 时折算成本（任一侧配价即按各自单价算、没配的那侧按 0；两侧都没配才是 `null`），窗口按最近 50 次已完成的回答计，断连记录不占名额，响应带 `Cache-Control: no-store`，读取失败 503。实现见 [services/chat/usage.py](../../backend/app/services/chat/usage.py)。
 - 调用日志查询。

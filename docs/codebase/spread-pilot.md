@@ -2,7 +2,9 @@
 
 [返回代码地图](../../CODEBASE.md) · [数据来源](data-sources.md)
 
-核对范围为 2026-12-01，基准 `a30623e` 加本次改动（新增离线回测命令）。`spread-v1` 命令行负责建清单、锁定、结算和回测，网站预测记录页读取同一份账本。旧聊天分析卡和效果统计里的沙盘数据独立运行。统计页顶部的「按把握档位的命中率」读的是聊天归档的分析卡与赛季最终比分，只读、不改这本台账，见 [backend.md](backend.md)。
+2026-12-05 增量核对网页选源、清单预检、结算状态与统计（基准 `bebf959` 加本轮未提交改动）；此前 2026-12-01 核对离线回测。`spread-v1` 的命令行与网页写同一份账本：清单、锁定、结算两边都能做，回测只在命令行。统计页先显示正式试点台账；下一节「按把握档位的命中率」独立读取聊天归档与赛季最终比分，不改这本台账，见 [backend.md](backend.md)。
+
+2026-12-11 增量核对网页和 CLI 的截止时间。网页把实时 UTC 时钟交给[账本](../../backend/app/services/spread_pilot/ledger.py)。清单和锁定在排他事务中取得写入资格，等待其他读写事务后重新核时。插入后、提交前再检查一次，越界即回滚。清单必须早于首场截止点，预测允许到锁定窗最后一刻。两种占锁情况均已通过 HTTP 和临时 SQLite 实测，数据库核对逾期新增为 0。
 
 ## 一场球怎么分析
 
@@ -46,11 +48,20 @@ pilot backtest
 - **查看漏记证据。** `--odds` 可省略或重复。逐份列出缺少比赛或所选平台、报价过期、采集在窗口外或存在可用报价等情况。证据以传入的快照为限，并列出不同的盘口开球时间和这份快照适用的截止时间。延期和改期仍由人工核对。`reconcile` 只读。结算使用 `settle`。
 - **正式汇总。** `report` 与网页按同一口径筛选清单和锁定时窗。清单外、旧账本中迟建清单或锁定时间冲突的记录仍可查看原有结算，归为诊断记录。锁定覆盖率的分母是全部清单比赛，包括错过锁定的场次。
 
-## 在网页查看试点
+## 在网页锁定与结算
 
-打开 `/records` 后从 `GET /api/v1/predictions/spread-pilot` 读取锁定覆盖率、判断、结算和同样本误差。点记录详情查看当时的报价和快照依据。刷新只读取账本。默认读取 `data/app/spread-pilot.sqlite3` 的 `fanduel` 和当前方法版本，后台可通过 `DOGHUNT_SPREAD_PILOT_LEDGER_PATH` 和 `DOGHUNT_SPREAD_PILOT_BOOK` 指定与 CLI 的 `--ledger`、`--book` 一致的值。账本还未创建时返回空台账。
+打开 `/records` 后，页面分两块：
+
+- **今日候选（可写）。** `GET /api/v1/predictions/spread-pilot/candidates` 列最新盘口快照里美东今天及以后的比赛，按事件 ID、主客队与美东日期回读合规赛前快照。已在清单的比赛先固定比分 ID 与清单截止；可跳过缺场或不适用的赛程，但同场换 ID、同 ID 改美东日或主客队、赛前已标终场都会拒绝锁定。晚刷新盘口不会挤掉同场合规盘口。阶段为 `waiting`（窗口未到）、`ready`（可锁）、`blocked`（条件不齐）、`closed`（过期）或 `frozen`（已锁定）。页面区分美东清单日期、赛程覆盖至哪天和北京时间的采集/锁定窗口。清单未存时预检赛程覆盖、完整性和截止时间；截止后不提示补采盘口。
+- **试点台账（只读为主）。** `GET /api/v1/predictions/spread-pilot` 读取锁定覆盖率、判断、结算和同样本误差。记录页带 `include_score_status=true` 查看未结算场次的终场比分是否就绪（不取外部数据、不写结算）；缺赛后快照时提示用比赛页的「更新盘口」等待后台取比分。点记录详情看锁定时的报价和快照依据。效果统计默认真实台账，在首场结算之前也显示锁定覆盖率。
+
+写入类接口：`POST /predictions/spread-pilot/plan` 保存今日清单、`POST /predictions/spread-pilot/games/{event_id}/freeze` 锁定、`POST /predictions/spread-pilot/games/{event_id}/settle` 结算。三者都走 [web.py](../../backend/app/services/spread_pilot/web.py)：候选与锁定共用 `_prepare_candidate`，仍沿用 CLI 的 `prediction.prospective_issues`；网页锁定提交预览的盘口与赛程 SHA-256，若不同则返回 `candidate_sources_changed`，不写入；原有空请求仍可用。`plan` 走 `ledger.plan_day`/`planning.build_plan`，`settle` 走 `ledger.settle`/`settlement`。网页只对 `ready` 的场次给锁定按钮，拒绝未保存清单的写入（`plan_missing`）；CLI 仍允许清单外锁定，只作诊断。网页失败原因统一翻成中文，CLI 保留英文原文与顺序。
+
+默认读写 `data/app/spread-pilot.sqlite3` 的 `fanduel` 和当前方法版本，后台可通过 `DOGHUNT_SPREAD_PILOT_LEDGER_PATH` 和 `DOGHUNT_SPREAD_PILOT_BOOK` 指定与 CLI 的 `--ledger`、`--book` 一致的值。账本还未创建时返回空台账，结算会提示先锁定一场。台账里缺字段（旧 payload）按读坏处理返回 503，不当成「操作被拒」。台账响应另带 `diagnostics`（`unplanned` / `time_conflict` 条数），统计页据此说明清单外样本有多少。往返失败按 OSError/SQLite 错误返回 503，422/503 都带 `no-store`。
 
 ## 怎样判断方法有没有用
+
+网页试点在 2026-12-05 用合成快照和隔离账本跑通从清单到统计，后端离线 541 通过、12 跳过；覆盖率和赛果的真实比赛日验收仍待做。操作和证据见 [锁定与结算验收](../handoff/2026-12-05-试点锁定与结算验收.md)。
 
 - **先跑离线回测。** `pilot backtest`（项目根目录也可 `make backtest`）只用本地比分和历史盘口快照，不访问供应商、不调用模型。它按 as-of 规则对每场已结束比赛重算估计，输出可回测场次、跳过原因、模型与朴素基线的 MAE、偏置和 RMSE；传入或自动发现盘口快照时，再输出同样本的市场 MAE、模型 MAE 和按分歧门槛的命中率。`--season` 可指定 `season.json`、快照目录或数据根目录，`--odds` 可重复指定，`--no-market` 跳过盘口对照，`--json` 输出原始报告。2026-12-01 实测：303 场已结束比赛里 225 场可回测，模型 MAE 11.77 分、偏置 -0.01，朴素基线 12.55 分，只差 0.78 分；28 场有盘口对照的比赛市场 MAE 11.96 分、模型 15.91 分，按 2 分分歧下注命中 5/21。样本少时命中率波动大，只能看方向；改方法前后跑同一命令比较，不用单场结果下结论。
 - **预测误差**：只用相同一组同时有最终比分、估计和盘口的比赛，包括 `pass`。分别报告完整方法、去掉近期修正的基础方法、盘口隐含分差的平均绝对误差（MAE）。结果分别回答“近期修正有没有增加价值”和“估计有没有比盘口更准”。
@@ -62,6 +73,7 @@ pilot backtest
 - [命令行](../../backend/app/services/spread_pilot/__main__.py)：显式读取已存快照及账本。
 - [预测方法](../../backend/app/services/spread_pilot/method.py)、[赛前规则](../../backend/app/services/spread_pilot/prediction.py)、[快照校验](../../backend/app/services/spread_pilot/snapshots.py)。
 - [按日清单与逐场核对](../../backend/app/services/spread_pilot/planning.py)，[账本](../../backend/app/services/spread_pilot/ledger.py)，[结算与统计](../../backend/app/services/spread_pilot/settlement.py)。
-- [只读 API](../../backend/app/api/routes/predictions.py) · [记录页台账](../../frontend/src/components/records/SpreadPilotRecords.vue)。
+- [接口](../../backend/app/api/routes/predictions.py)（台账读取 + 清单/锁定/结算写入）、[网页写入层](../../backend/app/services/spread_pilot/web.py)（快照选取、阶段判定、原因码中文）。
+- 前端：[候选与锁定](../../frontend/src/components/records/SpreadPilotCandidates.vue)、[台账表](../../frontend/src/components/records/SpreadPilotRecords.vue)、[统计卡片](../../frontend/src/components/stats/SpreadPilotScore.vue)。
 - [离线回测](../../backend/app/services/spread_pilot/backtest.py)：按 as-of 规则重算整季，输出模型与朴素基线误差，可选对盘口对照与分歧命中率；不读写账本、不联网。
-- [离线回归](../../backend/tests/test_spread_pilot.py)使用固定时钟和临时账本，覆盖估计的盘口独立性、重复锁定、赛果匹配与同样本对照，也覆盖空盘口漏记、两来源开球时间不同、并发锁定和旧账本兼容；`TestBacktest` 覆盖回测的跳过原因、盘口匹配、门槛样本数和命令行 JSON 输出。UMA 检查名 `spread-pilot-tests`。
+- [离线回归](../../backend/tests/test_spread_pilot.py)使用固定时钟和临时账本，覆盖估计的盘口独立性、重复锁定、赛果匹配与同样本对照，也覆盖空盘口漏记、两来源开球时间不同、并发锁定和旧账本兼容；`TestBacktest` 覆盖回测的跳过原因、盘口匹配、门槛样本数和命令行 JSON 输出。另一组 [网页写入回归](../../backend/tests/test_predictions_web.py) 覆盖候选阶段、旧场次过滤、过期盘口、重复锁定、结算三态、清单条件与 422/503 状态码。UMA 检查名 `spread-pilot-tests`、`backend-offline-tests`。

@@ -88,3 +88,10 @@
 - 违反或缺少的规则：让分的 `strength` 用净胜分，`movement` 和 `price` 用主队让分点。大小分的 `movement` 和 `price` 用总分线。`chat_odds_v9` 把让分因素都定义为净胜分，`chat_odds_v10` 对盘口移动与报价差缺少玩法限定。
 - 提示词版本：db08551a7246
 - 状态：已改版（chat_odds_v11）
+
+## I-011｜2026-12-02｜模板不完整
+- 用户问题：选场后问「分析这场」（截图见用户反馈，回答里带一整列「资料（北京时间）」）
+- 模型回答（摘录）：因素表每行末尾给出「A · BALLDONTLIE, 12/02 15:21:45」「A · DunkAPI, 12/01 22:25:17」「A · The Odds API, 12/02 15:21:38」这类来源、等级与采集时间
+- 违反或缺少的规则：chat_output_v7（要求因素表带「资料」列、引用来源）、chat_sources_v6（要求写出等级与采集时间）、chat_odds_v11（要求写采集时间与 updated_at）；用户明确不需要这些，只要结论和理由
+- 提示词版本：a77d1d04cb67
+- 状态：已改版（chat_sources_v7、chat_odds_v12、chat_output_v8、chat_agent_v3）
