@@ -5,7 +5,7 @@ import type { OddsBoard } from '@/types/odds'
 import { preferences } from './preferences'
 import { board } from './system'
 
-/** 记录、统计、记忆三个模块还没有后端接口，打开演示数据时用虚构联赛的内容预览界面。 */
+/** 仅允许使用演示内容；注单和统计还需显式指定 demo=1，正式页不自动回落。 */
 export const demoEnabled = computed(() => preferences.demo !== 'off')
 
 /** 比赛页：读过一次后端、确实没有可显示的比赛时，才用演示盘口顶上。 */

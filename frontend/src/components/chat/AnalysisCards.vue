@@ -1,23 +1,35 @@
 <script setup lang="ts">
-// 服务端算好的分析卡：每场一行，先给让分和大小分的倾向、把握和预计范围；模型的文字解释在下面接着出现。
-import type { AnalysisCard, AnalysisLean } from '@/types/api'
+// 只展示服务端判断；旧版存档保留当时的把握与范围。
+import type { AnalysisCard, AnalysisLean, AnalysisLeanV2 } from '@/types/api'
 import { dateTime, signed, team } from '@/components/odds/format'
 
 defineProps<{ cards: AnalysisCard[] }>()
 
 const tone = { 高: 'lean-conf--high', 中: 'lean-conf--mid', 低: 'lean-conf--low' } as const
+const markets = { spread: '让分', total: '大小分' } as const
+const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 })
 
 function short(name: string): string {
   return team(name)[0]
 }
 
-function spreadSide(lean: AnalysisLean): string {
+function spreadSide(lean: AnalysisLean | AnalysisLeanV2): string {
   return lean.point === null ? short(lean.side) : `${short(lean.side)} ${signed(lean.point)}`
 }
 
-function totalSide(lean: AnalysisLean): string {
+function totalSide(lean: AnalysisLean | AnalysisLeanV2): string {
   const word = lean.side === 'Over' ? '大分' : '小分'
   return lean.point === null ? word : `${word} ${lean.point}`
+}
+
+function quote(lean: AnalysisLeanV2, home: string): string {
+  if (lean.status === 'lean') return lean.market === 'spread' ? spreadSide(lean) : totalSide(lean)
+  if (lean.point === null) return '暂无报价'
+  return lean.market === 'spread' ? `盘口 ${short(home)} ${signed(lean.point)}` : `总分线 ${lean.point}`
+}
+
+function score(market: AnalysisLeanV2['market'], value: number): string {
+  return market === 'spread' ? signed(value) : String(value)
 }
 
 /** expected 是主队净胜分范围，换成“谁赢几分”的说法。 */
@@ -31,12 +43,52 @@ function margin(card: AnalysisCard, [low, high]: [number, number]): string {
 <template>
   <section class="cards" aria-label="分析卡">
     <p class="cards-title"><span>分析卡</span>服务端按固定规则算出，文字解释在下面</p>
-    <article v-for="card in cards" :key="card.event_id" class="card">
+    <article v-for="card in cards" :key="card.event_id" class="card" :class="{ 'card-v2': card.version === 'match_analysis_v2' }">
       <header class="card-head">
         <span class="card-match">{{ short(card.away) }} @ {{ short(card.home) }}</span>
         <span class="card-meta">{{ dateTime(card.commence_time) }}<template v-if="card.book"> · {{ card.book }}</template></span>
       </header>
-      <div class="card-leans">
+      <template v-if="card.version === 'match_analysis_v2'">
+        <div class="decisions">
+          <section v-for="(lean, market) in { spread: card.spread, total: card.total }" :key="market" class="decision">
+            <div class="decision-head">
+              <span>{{ markets[market] }}</span>
+              <template v-if="lean">
+                <strong v-if="lean.status === 'pass'" class="pass">观望 · 不推荐</strong>
+                <strong v-else class="direction">仅倾向</strong>
+                <span :class="{ 'quote-neutral': lean.status === 'pass' }">{{ quote(lean, card.home) }}</span>
+                <span v-if="lean.book && lean.book !== card.book" class="book">{{ lean.book }}</span>
+              </template>
+              <span v-else class="quote-neutral">暂无报价</span>
+            </div>
+            <template v-if="lean">
+              <div class="projection">
+                <span>{{ market === 'spread' ? '主队净胜分' : '总分' }}估计</span>
+                <strong>{{ lean.estimate === null ? '暂无估计' : score(market, lean.estimate) }}</strong>
+              </div>
+              <p class="reason">{{ lean.confidence_reason }}</p>
+              <div v-if="lean.scenarios.length" class="scenarios">
+                <span>情景</span>
+                <span v-for="(scenario, i) in lean.scenarios" :key="i">{{ scenario.label }} <b>{{ score(market, scenario.value) }}</b></span>
+              </div>
+              <div class="history">
+                <span>滚动误差样本 {{ lean.sample }} 场</span>
+                <span v-if="lean.expected.length === 2">P10–P90 区间 {{ score(market, lean.expected[0]) }} 至 {{ score(market, lean.expected[1]) }}</span>
+              </div>
+              <div v-if="lean.status === 'lean' && lean.probability !== null" class="probability">
+                本方向历史残差估计 {{ percent.format(lean.probability) }}（非校准胜率）
+              </div>
+            </template>
+          </section>
+        </div>
+        <div v-if="card.evidence.length" class="evidence">
+          <strong>依据与反证</strong>
+          <ul>
+            <li v-for="(item, i) in card.evidence" :key="i">{{ item }}</li>
+          </ul>
+        </div>
+      </template>
+      <div v-else class="card-leans">
         <div v-if="card.spread" class="lean">
           <span class="lean-market">让分</span>
           <span class="lean-side">{{ spreadSide(card.spread) }}</span>
@@ -76,6 +128,23 @@ function margin(card: AnalysisCard, [low, high]: [number, number]): string {
 .lean-range { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lean-why { min-width: 0; font-size: 12px; color: var(--text-3); overflow-wrap: anywhere; }
 .card-missing { margin: 6px 0 0; font-size: 12px; color: var(--amber); }
+.card-v2 { font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.card-v2 .card-head { flex-wrap: wrap; row-gap: 2px; }
+.card-v2 .card-meta { white-space: normal; }
+.decisions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 8px 20px; }
+.decision { padding-top: 8px; border-top: 1px solid var(--line); }
+.decision-head, .projection, .scenarios, .history { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.pass { color: var(--amber); }
+.direction, .evidence li::marker { color: var(--cyan); }
+.quote-neutral, .projection, .scenarios, .evidence { color: var(--text-2); }
+.book, .history, .probability { color: var(--text-2); font-size: 12px; }
+.projection { margin-top: 4px; }
+.projection strong { font-size: 16px; color: var(--text); }
+.reason { margin: 3px 0 6px; }
+.scenarios { margin-bottom: 5px; font-size: 12px; }
+.scenarios b { color: var(--text); font-weight: 500; }
+.evidence { margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line); font-size: 12px; }
+.evidence ul { margin: 2px 0 0; padding-left: 16px; }
 @media (max-width: 700px) {
   .lean { grid-template-columns: 44px auto 28px; row-gap: 2px; }
   .lean-range, .lean-why { grid-column: 2 / -1; }

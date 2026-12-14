@@ -73,10 +73,35 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 | `POST` | `http://127.0.0.1:5173/api/v1/odds/refresh` | 请求新盘口并后台补充赛程、伤病、球队效率和整季比分；可能消耗额度 | 同上、[board.py](../../backend/app/services/odds/board.py) |
 | `GET` | `http://127.0.0.1:5173/api/v1/logs/traces` | 调用日志列表（Query：`days` 1–14、`kind`、`problems_only`、`q`、`cursor`、`limit`）；只读本机日志文件，只接受本机请求，这里的请求不记日志 | [logs.py](../../backend/app/api/routes/logs.py) |
 | `GET` | `http://127.0.0.1:5173/api/v1/logs/traces/{trace_id}` | 一次调用的全部日志、触发的后台任务和聊天存档；编号格式 12 位十六进制，后台任务带 `task-` 前缀 | 同上 |
+| `GET` | `http://127.0.0.1:5173/api/wagers` | 注单列表，按美东 `game_date`、`status`、`reconciled`、`unchecked` 筛选，以 `limit`／`offset` 分页，返回 `{items, total}` | [后端路由](../../backend/app/api/routes/wagers.py) · [前端调用](../../frontend/src/api/wagers.ts) |
+| `GET` | `http://127.0.0.1:5173/api/wagers/games` | 按美东 `game_date` 找已存赛程，省略时取美东今天；同时返回 `board`：最新盘口快照里的全部 NBA 比赛（跨日，不按 `game_date` 过滤），带抓取时间与 `stale`（超过 15 分钟）。只读本机快照，开赛时间带来源 | 同上 |
+| `POST` | `http://127.0.0.1:5173/api/wagers` | 保存注单。比赛可用 `game_ref`（`bdl:…` 已存赛程，`odds:…` 盘口，日期与对阵由快照推导）或手填比赛日和主客队，其他业务字段可空。同一 `client_request_id` 的同内容请求重放返回原记录。`odds:` 引用在保存时再校验快照新鲜度，超过 15 分钟返回 409 `odds_stale`，找不到比赛返回 409 `game_stale`；`bdl:` 与手填不受影响 | 同上 |
+| `POST` | `http://127.0.0.1:5173/api/wagers/reconciliations` | `mode=preview` 只读试算，`commit` 用 `client_request_id` 原子确认或撤销 1–100 笔（最多 64 KiB）。每笔带 ID 和 revision，差异逐笔处理。确认必须显式传 `actual_net`，可为 null；订正、差异或撤销需理由。版本冲突整批拒绝并返回 `conflicts` | [核对服务](../../backend/app/services/reconciliation.py) · [调用](../../frontend/src/api/wagers.ts) |
+| `GET` | `http://127.0.0.1:5173/api/wagers/{id}` | 按 UUID 回读注单、当前核对与核对历史；旧状态时间不视为实际结算日 | [注单路由](../../backend/app/api/routes/wagers.py) |
+| `PATCH` | `http://127.0.0.1:5173/api/wagers/{id}` | 订正注单，传 `revision`。冲突返回 409 与当前记录 | 同上 |
+| `PATCH` | `http://127.0.0.1:5173/api/wagers/{id}/settlement` | 手动保存结算状态，传 `revision` 与 `status`（`pending`、`win`、`loss`、`push`、`void`）。不确认现金 | 同上 |
+| `GET` | `http://127.0.0.1:5173/api/statistics/overview` | 全量个人战绩，区间用 `preset`（默认 `30d`）或首尾自然日 `from`、`to`，可按 `market` 筛选。今日与全部待办独立。北京实际结算日，十进制金额字符串，未知为 null | [后端路由](../../backend/app/api/routes/statistics.py) · [查询类型](../../backend/app/api/statistics_types.py) · [前端调用](../../frontend/src/api/statistics.ts) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/samples` | 传汇总 `version`、`metric` 与筛选，可指定 `game`、`inclusion`、`limit`（1–100）和 `cursor`；查分子、分母与排除原因。版本冲突 409 时刷新汇总与明细 | 同上 |
+| `GET` / `POST` | `http://127.0.0.1:5173/api/statistics/bankroll` | GET 按北京成交日和玩法看行为、按全部记录看可选账本；POST 用 `client_request_id`、`revision` 和 `kind=settings/deposit/withdrawal` 设置阈值、开关或登记转账，不影响净额和 ROI | [路由](../../backend/app/api/routes/bankroll.py) · [前端](../../frontend/src/api/bankroll.ts) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/predictions` | `request_id` 与 `prediction_id` 二选一；该轮判断、首次/最终、有效性与标记时刻 | [判断路由](../../backend/app/api/routes/references.py) |
+| `POST` | `http://127.0.0.1:5173/api/statistics/references` | `prediction_id` 为幂等键，保存首次标记时刻，不建单 | 同上 |
+| `POST` | `http://127.0.0.1:5173/api/statistics/results/refresh` | `{}` 显式导入本机已存终场、订正和撤回，返回 `withdrawn` 与本次评分数，不联网、不改现金 | [评分路由](../../backend/app/api/routes/scoring.py) · [前端](../../frontend/src/api/scoring.ts) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/suggestions/{wager_id}` | 只读；本人确认标准全场含加时且无提前结算时才传 `rule=full_game_ot` 估算差额 | 同上 |
+| `GET` | `http://127.0.0.1:5173/api/statistics/evaluation` | 美东比赛日，按 `source`、`phase`、`engine`、`market`、`protocol`、`version` 查战绩、覆盖率和逐项样本，选定时点后再按 `decision` 筛选。`sources` 附归档状态、累计场次与待人工核对轮次（最近五条） | [评价路由](../../backend/app/api/routes/evaluation.py) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/comparison` | 美东比赛日逐笔对比，按 `relation`、`decision_source`、`outcome` 筛选，续页携带 `cursor` 与 `version` | [对比路由](../../backend/app/api/routes/comparison.py) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/games` | 美东比赛日列表，按来源、引擎、玩法、球队、赛果、最新复盘分类 `review_category` 与状态 `review_status` 筛选，`none` 不可与分类并用，`offset` 分页 | [复盘路由](../../backend/app/api/routes/timeline.py) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/games/{game_id}` | 单场时间线，指定 `game_revision`，可传 `prediction_id` 与 `origin` | [复盘路由](../../backend/app/api/routes/timeline.py) |
+| `GET` / `POST` | `http://127.0.0.1:5173/api/statistics/reviews` | 按 `game_id`、`game_revision`、`market` 查询事实和历史。终场后以证据摘要、预期版本和请求 UUID 追加手工草稿或确认 | [单场复盘](../../backend/app/api/routes/notes.py) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/candidates` | 可按 `market` 查询本人确认的复盘分组、支持案例、反例和缺失 | [候选](../../backend/app/api/routes/candidates.py) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/candidates/{hypothesis_id}` | 按 64 位假设编号重放审核轨迹，只读 | [审核](../../backend/app/api/routes/candidates.py) |
+| `POST` | `http://127.0.0.1:5173/api/statistics/candidates/propose` | `hypothesis_id`、`actor` 和 `confirm=true`。重验材料后按编号向预建审核簿提议，不提供批准接口 | [候选](../../backend/app/api/routes/candidates.py) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/evolution` | 无参数，只读研究对照、审核轨迹和原单日授权范围，不发起取数 | [研究](../../backend/app/api/routes/evolution.py) |
+| `GET` | `http://127.0.0.1:5173/api/statistics/releases` | 只读版本演练的当前组合及历史，无参数，无发布写入口 | [版本演练](../../backend/app/api/routes/evolution.py) |
+| `POST` | `http://127.0.0.1:5173/api/statistics/comparison/rule` | 按 `wager_id`、`revision`、`client_request_id` 逐笔确认或撤回 `confirmed`（标准全场含加时且无提前结算），不改现金 | [规则路由](../../backend/app/api/routes/comparison_rules.py) |
 | `GET` | `http://127.0.0.1:5173/api/docs` | 自动生成的接口说明页面 | [main.py](../../backend/app/main.py) |
 | `GET` | `http://127.0.0.1:5173/api/openapi.json` | OpenAPI：供程序读取的接口格式说明 | 同上 |
 
-所有经过后端的响应都带 `X-Trace-Id` 响应头（调用编号，由 [trace_middleware.py](../../backend/app/core/trace_middleware.py) 生成，`/api/v1/logs` 除外），前端报错提示据此链接到 `/logs?trace=编号` 页面。接口总前缀由 `main.create_app` 的 `/api/v1` 决定，具体路由由 [api/router.py](../../backend/app/api/router.py) 注册。前端调用位置：[client.ts](../../frontend/src/api/client.ts)、[chat.ts](../../frontend/src/api/chat.ts)、[health.ts](../../frontend/src/api/health.ts)、[odds.ts](../../frontend/src/api/odds.ts)。试点台账的网页写入（清单、锁定、结算）与 CLI 写同一份 SQLite，判据共用 `prospective_issues`；效果统计页默认显示真实台账指标，「演示数据」要显式带 `?demo=1` 才进入，页顶「按把握档位的命中率」读真实聊天归档（`calibration.ts`）。长期记忆从页面调用 [memory.ts](../../frontend/src/api/memory.ts) 读取或管理本机库。
+所有经过后端的响应都带 `X-Trace-Id` 响应头（调用编号，由 [trace_middleware.py](../../backend/app/core/trace_middleware.py) 生成，`/api/v1/logs` 除外），前端报错提示据此链接到 `/logs?trace=编号` 页面。常规业务路由由 `main.create_app` 以 `/api/v1` 为前缀注册，见 [api/router.py](../../backend/app/api/router.py)。注单与个人统计独立使用 `/api/wagers`、`/api/statistics`，响应 `Cache-Control: no-store`。接口仅限本机同源访问，写入要求本机 Origin 和 JSON。数据库不可用返回 503；候选快照缺失可从表单手填。注单读写 PostgreSQL，全场让分试点继续使用自己的 SQLite。前端调用位置：[client.ts](../../frontend/src/api/client.ts)、[chat.ts](../../frontend/src/api/chat.ts)、[health.ts](../../frontend/src/api/health.ts)、[odds.ts](../../frontend/src/api/odds.ts)。试点台账的网页写入（清单、锁定、结算）与 CLI 写同一份 SQLite，判据共用 `prospective_issues`；效果统计页默认显示真实台账指标，「演示数据」要显式带 `?demo=1` 才进入，页顶「按把握档位的命中率」读真实聊天归档（`calibration.ts`）。长期记忆从页面调用 [memory.ts](../../frontend/src/api/memory.ts) 读取或管理本机库。
 
 ## Docker 容器网络
 
@@ -107,6 +132,7 @@ Skill 是 AI 执行任务时遵循的维护流程，不是后台监听器。手�
 
 | 日期 | 变化 | 依据与验证边界 |
 | --- | --- | --- |
+| 2026-12-14 | 效果统计筛选、归档状态及终场撤回计数 | 地址不变。核对前后端调用、本机只读响应及隔离刷新，详见[本机验收](../handoff/2026-12-14-效果统计修复与验收.md) |
 | 2026-12-11 | 本地 Docker 同源网页和容器内 PostgreSQL + pgvector | 核对 Compose、Nginx 和存储健康接口 |
 | 2026-12-02 | P4：新增内部只读路由 `GET /api/v1/chat/usage`（聊天的成本与延迟） | 对照 `routes/chat.py`、`services/chat/usage.py`、`config.py` 的价格项；离线测试 511 项通过，未新增外部地址、未调用供应商 |
 | 2026-12-02 | P3：新增内部只读路由 `GET /api/v1/predictions/calibration`（按把握档位命中率） | 对照 `routes/predictions.py`、`services/calibration.py`、`services/odds/season.py`；离线测试 492 项通过（含新增 21 项校准测试），未新增外部地址、未调用供应商 |

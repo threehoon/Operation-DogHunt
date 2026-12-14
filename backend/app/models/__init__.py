@@ -1,8 +1,20 @@
-"""持久化表模型；migrations/env.py 导入本包，让 Alembic 看到所有表。
+"""持久化表模型；migrations/env.py 导入本包，让 Alembic 看到所有表。"""
 
-当前有长期记忆的五张表（memory.py）；预测记录（P8）以后再加。
-"""
-
+from app.models.bankroll import BankrollEvent
+from app.models.comparison import ComparisonRule
+from app.models.forecast import (
+    AnalysisRun, Game, GameAlias, GameRevision, Prediction, PredictionRef, PredictionScore, Result,
+)
+from app.models.forecast_budget import BudgetClaim, ProviderBudget, TaskBudget
+from app.models.forecast_notes import Review
 from app.models.memory import MemoryChild, MemoryEvent, MemoryExtraction, MemoryParent, MemoryUsage
+from app.models.slots import AnalysisSlot
+from app.models.wagers import ReconciliationRequest, Wager, WagerReconciliation
 
-__all__ = ["MemoryChild", "MemoryEvent", "MemoryExtraction", "MemoryParent", "MemoryUsage"]
+__all__ = [
+    "AnalysisRun", "AnalysisSlot", "BankrollEvent", "Game", "GameAlias", "GameRevision",
+    "BudgetClaim", "ComparisonRule", "ProviderBudget", "TaskBudget",
+    "Prediction", "PredictionRef", "PredictionScore", "Result", "Review",
+    "MemoryChild", "MemoryEvent", "MemoryExtraction", "MemoryParent", "MemoryUsage",
+    "ReconciliationRequest", "Wager", "WagerReconciliation",
+]

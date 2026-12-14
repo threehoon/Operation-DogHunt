@@ -27,6 +27,16 @@ def card(event="nba-event", home=HOME, away=AWAY, commence=COMMENCE, spread=None
     return row
 
 
+def v2_pick(market, side="Pass", point=None, estimate=None):
+    status, confidence = ("pass", "未评级") if side == "Pass" else ("lean", "低")
+    return dict(lean(market, side, point, confidence), status=status, estimate=estimate)
+
+
+def v2_card(event="nba-event", spread=None, total=None, home_point=None, total_line=None):
+    return dict(card(event, spread=spread, total=total), version="match_analysis_v2",
+                consensus_home_point=home_point, consensus_total=total_line)
+
+
 def game(home_score=None, away_score=None, day=DAY, home=HOME, away=AWAY, game_id=1):
     row = {"id": game_id, "date": day, "home": home, "away": away,
            "status": "Final" if home_score is not None else "Scheduled"}
@@ -54,9 +64,22 @@ class CalibrationTests(unittest.TestCase):
                   "season_type": "regular", "through": "2026-11-30", "games": list(games)}
         (directory / "season.json").write_text(json.dumps(record), encoding="utf-8")
 
-    def trace(self, name, *cards, started="2026-11-21T20:00:00Z"):
+    def test_new_cards_need_completed_answer_before_scoring(self):
+        self.season(game(110, 100))
+        pick = v2_pick('total', 'Over', 201, 210)
+        future = '2026-11-21T20:01:00Z'
+        self.trace('late', dict(v2_card('late', total=pick), sources={'odds':future}))
+        self.trace('factor', dict(v2_card('factor', total=pick), factors=[{'fetched_at':future}]))
+        self.trace('end', v2_card('end', total=pick), complete=False)
+        self.trace('valid', v2_card('valid', total=pick))
+        self.assertEqual(self.report()['v2']['markets']['total']['samples'], 1)
+
+    def trace(self, name, *cards, started="2026-11-21T20:00:00Z", complete=True, **metadata):
+        if complete and any(c.get('version') == 'match_analysis_v2' for c in cards):
+            metadata.setdefault('reply_complete', True)
+            metadata.setdefault('ended_at', started)
         payload = {"trace_id": name, "started_at": started, "outcome": "ok",
-                   "analysis_cards": {row["event_id"]: row for row in cards}}
+                   "analysis_cards": {row["event_id"]: row for row in cards}, **metadata}
         (self.traces / f"{name}.json").write_text(json.dumps(payload), encoding="utf-8")
 
     def report(self):
@@ -122,6 +145,11 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(report["markets"]["spread"]["samples"], 0)
         self.assertTrue(any("先别据此改提示词" in line for line in report["warnings"]))
 
+    def test_in_progress_score_is_not_a_final(self):
+        self.season(dict(game(56, 51), status="Halftime"))
+        self.trace("t1", card(spread=lean("spread", HOME, -3.0)))
+        self.assertEqual(self.report()["counts"]["settled"], 0)
+
     def test_latest_trace_for_the_same_event_replaces_the_earlier_one(self):
         self.season(game(110, 100))
         self.trace("old", card(spread=lean("spread", HOME, -5.5, "低")), started="2026-11-21T18:00:00Z")
@@ -131,6 +159,102 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(report["counts"]["duplicates"], 1)
         self.assertEqual(report["markets"]["spread"]["buckets"]["高"]["samples"], 1)
         self.assertEqual(report["markets"]["spread"]["buckets"]["低"]["samples"], 0)
+
+    def test_only_complete_pregame_answers_can_replace_an_earlier_pick(self):
+        self.season(game(110, 100))
+        self.trace("valid", card(spread=lean("spread", HOME, -5.5)),
+                   outcome="done", reply_complete=True, ended_at="2026-11-21T20:01:00Z")
+        late = card(spread=lean("spread", AWAY, 5.5))
+        self.trace("after", late, started="2026-11-22T01:01:00Z")
+        self.trace("crosses", late, started="2026-11-22T00:59:00Z", ended_at="2026-11-22T09:00:00+08:00")
+        self.trace("disconnected", late, started="2026-11-21T21:00:00Z", outcome="disconnected")
+        self.trace("partial", late, started="2026-11-21T22:00:00Z", outcome="done", reply_complete=False)
+        report = self.report()
+        self.assertEqual(report["markets"]["spread"]["wins"], 1)
+        self.assertEqual(report["counts"]["duplicates"], 0)
+
+    def test_missing_or_malformed_times_do_not_fall_back_to_file_time(self):
+        self.season(game(110, 100))
+        for name, fields in [("missing", {"started": None}), ("invalid", {"started": "bad"}),
+                             ("naive", {"started": "2026-11-21T20:00:00"}), ("end", {"ended_at": "bad"})]:
+            self.trace(name, card(event=name, total=lean("total", "Over", 201)), **fields)
+        self.assertEqual(self.report()["counts"]["settled"], 0)
+
+    def test_latest_valid_answer_is_ordered_by_completion(self):
+        self.season(game(110, 100))
+        self.trace("first", card(spread=lean("spread", AWAY, 5.5)),
+                   started="2026-11-21T20:01:00Z", ended_at="2026-11-21T20:02:00Z")
+        self.trace("last", card(spread=lean("spread", HOME, -5.5)), ended_at="2026-11-21T20:03:00Z")
+        self.assertEqual(self.report()["markets"]["spread"]["wins"], 1)
+
+    def test_card_and_archive_sources_must_predate_each_game(self):
+        self.season(game(110, 100))
+        pick = lean("spread", HOME, -2.5)
+        self.trace("board", card(event="board", spread=pick), sources={"odds": {"fetched_at": COMMENCE}})
+        self.trace("mixed", dict(card(event="season", spread=pick), sources={"season": COMMENCE}),
+                   dict(card(event="factor", spread=pick), factors=[{"fetched_at": COMMENCE}]),
+                   dict(card(event="valid", spread=pick), sources={"injuries": None}),
+                   sources={"odds": {"fetched_at": "2026-11-21T17:00:00Z"}, "history_files": 3, "carried": True})
+        self.assertEqual(self.report()["markets"]["spread"]["samples"], 1)
+
+    def test_latest_v2_pass_replaces_earlier_picks_only_for_its_own_market(self):
+        self.season(game(110, 100))
+        self.trace("old", card(spread=lean("spread", HOME, -5), total=lean("total", "Over", 200)))
+        pick = v2_pick("spread", HOME, -5, 8)
+        self.trace("lean", v2_card(spread=pick), started="2026-11-21T21:00:00Z")
+        self.trace("pass", v2_card(spread=v2_pick("spread")), started="2026-11-21T22:00:00Z")
+        self.trace("post", v2_card(spread=pick), started=COMMENCE)
+        report = self.report()
+        self.assertEqual(report["markets"]["spread"]["samples"], 0)
+        self.assertEqual(report["markets"]["total"]["wins"], 1)
+        self.assertEqual(report["counts"]["settled"], 1)
+        self.assertEqual((report["counts"]["samples"], report["counts"]["duplicates"]), (2, 1))
+        self.assertEqual(report["v2"]["version"], "match_analysis_v2")
+        spread = report["v2"]["markets"]["spread"]
+        self.assertEqual((spread["samples"], spread["passes"], spread["leans"], spread["coverage"]), (1, 1, 0, 0))
+        self.assertEqual((spread["wins"], spread["losses"], spread["pushes"], spread["hit_rate"]), (0, 0, 0, None))
+        self.assertIsNone(report["v2"]["markets"]["total"]["coverage"])
+
+    def test_equal_timestamps_do_not_let_filename_order_overrule_pass(self):
+        self.season(game(110, 100))
+        self.trace("a", v2_card(spread=v2_pick("spread", HOME, -5, 9)))
+        self.trace("b", v2_card(spread=v2_pick("spread", point=-5)))
+        self.assertEqual(self.report()["v2"]["markets"]["spread"]["passes"], 1)
+
+    def test_v2_decisions_count_coverage_but_only_win_loss_count_towards_hit_rate(self):
+        self.season(game(110, 100))
+        self.trace("v2", v2_card("over", total=v2_pick("total", "Over", 205, 208)),
+                   v2_card("under", total=v2_pick("total", "Under", 205, 204)),
+                   v2_card("push", total=v2_pick("total", "Over", 210, 211)),
+                   v2_card("pass", total=v2_pick("total")))
+        report = self.report()
+        self.assertEqual(report["markets"]["total"]["buckets"]["低"]["samples"], 0)
+        total = report["v2"]["markets"]["total"]
+        self.assertEqual((total["samples"], total["passes"], total["leans"], total["coverage"]), (4, 1, 3, 0.75))
+        self.assertEqual((total["wins"], total["losses"], total["pushes"], total["hit_rate"]), (1, 1, 1, 0.5))
+
+    def test_v2_mae_compares_only_paired_estimates_and_consensus_in_home_margin_units(self):
+        self.season(game(110, 100))
+        self.trace("v2",
+                   v2_card("lean", v2_pick("spread", AWAY, 8.5, 8), v2_pick("total", "Over", 214, 215), -7, 212),
+                   v2_card("pass", v2_pick("spread", estimate=13), v2_pick("total", estimate=209), -9, 206),
+                   v2_card("no-line", v2_pick("spread", AWAY, 7, -20), v2_pick("total", "Under", 215, 210)),
+                   v2_card("no-model", v2_pick("spread"), v2_pick("total"), 0, 250))
+        markets = self.report()["v2"]["markets"]
+        spread, total = markets["spread"], markets["total"]
+        self.assertEqual(spread["mae"], 11.667)
+        self.assertEqual(total["mae"], 2)
+        self.assertEqual(spread["paired_mae"], {"games": 2, "estimate": 2.5, "consensus": 2})
+        self.assertEqual(total["paired_mae"], {"games": 2, "estimate": 3, "consensus": 3})
+        self.assertEqual((spread["passes"], spread["losses"]), (2, 2))
+
+    def test_v2_no_paired_games_has_no_mae_and_does_not_use_expected_midpoint(self):
+        self.season(game(110, 100))
+        self.trace("v2", v2_card(spread=v2_pick("spread"), home_point=-4))
+        spread = self.report()["v2"]["markets"]["spread"]
+        self.assertIn("paired_mae", spread)
+        self.assertEqual(spread["paired_mae"], {"games": 0, "estimate": None, "consensus": None})
+        self.assertIsNone(spread["mae"])
 
     def test_unknown_confidence_and_missing_point_are_skipped(self):
         self.season(game(110, 100))

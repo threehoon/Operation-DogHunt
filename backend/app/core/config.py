@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -89,6 +89,20 @@ class Settings(BaseSettings):
     memory_maintenance_hours: int = Field(default=24, ge=1, le=8760)
     # Agent 模式：先让模型调只读工具取数据，再带着工具结果作答。默认关闭，关闭时聊天仍是单次调用。
     chat_agent_mode: bool = False
+    # 独立于聊天诊断日志和记忆。完成正式档案迁移后才可按需开启。
+    forecast_archive: bool = False
+    # 实验室审核簿与正式引用名单分别指定。默认均不接入。
+    research_journal: Path | None = None
+    research_publications: Path | None = None
+    research_inputs: Path | None = None
+    research_releases: Path | None = None
+
+    @field_validator('research_journal', 'research_publications', 'research_inputs', 'research_releases', mode='before')
+    @classmethod
+    def blank_research_path(cls, value):
+        # Path('') points to the working directory. Empty overrides explicitly disable local inputs.
+        return None if isinstance(value, str) and not value.strip() else value
+
     # 只读工具现在有 9 个（含联网的 web_fact），上限低于 9 时模型会在取到效率、伤病这类关键表之前
     # 就把额度用完，然后只能按分析卡的推算作答。默认给 10：九个各取一次，再留一次「看过结果补一次」的余量。
     chat_agent_max_tool_calls: int = Field(default=10, ge=1, le=20)

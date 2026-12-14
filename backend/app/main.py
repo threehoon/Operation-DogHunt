@@ -10,6 +10,19 @@ from fastapi import FastAPI
 
 from app import __version__
 from app.api.router import api_router
+from app.api.routes.bankroll import router as bankroll_router
+from app.api.routes.candidates import router as candidates_router
+from app.api.routes.comparison import router as comparison_router
+from app.api.routes.comparison_rules import router as rules_router
+from app.api.routes.evaluation import router as evaluation_router
+from app.api.routes.evolution import router as evolution_router
+from app.api.routes.notes import router as notes_router
+from app.api.routes.references import router as references_router
+from app.api.routes.scoring import router as scoring_router
+from app.api.routes.statistics import router as statistics_router
+from app.api.routes.timeline import router as timeline_router
+from app.api.routes.wagers import router as wagers_router
+from app.api.wager_boundary import WagerBoundary
 from app.core import applog
 from app.core.config import get_settings
 from app.core.trace_middleware import TraceMiddleware
@@ -141,8 +154,21 @@ def create_app() -> FastAPI:
         openapi_url="/api/openapi.json",
         lifespan=lifespan,
     )
+    application.add_middleware(WagerBoundary)
     application.add_middleware(TraceMiddleware)
     application.include_router(api_router, prefix="/api/v1")
+    application.include_router(wagers_router)
+    application.include_router(statistics_router)
+    application.include_router(bankroll_router)
+    application.include_router(scoring_router)
+    application.include_router(references_router)
+    application.include_router(comparison_router)
+    application.include_router(rules_router)
+    application.include_router(evaluation_router)
+    application.include_router(timeline_router)
+    application.include_router(notes_router)
+    application.include_router(candidates_router)
+    application.include_router(evolution_router)
     return application
 
 

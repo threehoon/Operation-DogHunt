@@ -1,18 +1,21 @@
 <script setup lang="ts">
 // 侧边导航：六个工位的入口，样式与启动页的模块菜单一脉相承；窄屏时变成底部的一排标签。
+import { useRoute } from 'vue-router'
 import StationIcon from '@/components/common/StationIcon.vue'
 import { STARTUP_MODULES } from '@/startup/modules'
 
 const emit = defineEmits<{ palette: [] }>()
+const route = useRoute()
 const mac = /Mac|iPhone|iPad/.test(navigator.platform)
 </script>
 
 <template>
   <aside class="rail">
-    <RouterLink to="/" class="brand" aria-label="DogHunt 首页">
+    <RouterLink to="/" class="brand">
       <span class="brand-top">OPERATION</span>
       <span class="brand-main">DOGHUNT</span>
-      <span class="brand-compact" aria-hidden="true">DH</span>
+      <span class="brand-compact">DH</span>
+      <span class="sr-only">首页</span>
     </RouterLink>
     <p class="rail-heading">工位</p>
     <nav aria-label="主导航">
@@ -22,6 +25,7 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform)
         :to="item.route"
         class="station"
         exact-active-class="active"
+        :class="{ active: item.id === 'records' && route.name === 'records-spread-pilot' }"
         :title="`${item.label} · ${item.place}`"
       >
         <StationIcon :id="item.id" />
@@ -38,11 +42,11 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform)
         <span>快速前往</span>
         <span class="rail-keys" aria-hidden="true"><kbd class="kbd">{{ mac ? '⌘' : 'Ctrl' }}</kbd><kbd class="kbd">K</kbd></span>
       </button>
-      <RouterLink to="/logs" class="rail-action rail-logs" active-class="active" title="调用日志：查看每次请求的步骤和出错位置">
+      <RouterLink to="/logs" class="rail-action rail-logs" active-class="active" aria-label="调用日志 LOG" title="调用日志：查看每次请求的步骤和出错位置">
         <span>调用日志</span>
         <span class="rail-return-tag" aria-hidden="true">LOG</span>
       </RouterLink>
-      <RouterLink to="/welcome" class="rail-action rail-return">
+      <RouterLink to="/welcome" class="rail-action rail-return" aria-label="返回指挥室 3D">
         <span>返回指挥室</span>
         <span class="rail-return-tag" aria-hidden="true">3D</span>
       </RouterLink>
@@ -95,7 +99,7 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform)
 /* 中等宽度：只留图标。 */
 @media (max-width: 1000px) {
   .rail { width: 68px; padding: 20px 10px 14px; align-items: stretch; }
-  .brand { padding: 0; text-align: center; }
+  .brand { display: grid; place-items: center; min-height: 44px; padding: 0; text-align: center; }
   .brand-top, .brand-main, .rail-heading, .station-text, .station-mark, .station-tag, .rail-action span:first-child, .rail-keys { display: none; }
   .brand-compact { display: block; }
   nav { margin-top: 28px; }

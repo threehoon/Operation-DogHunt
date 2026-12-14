@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>预测策略实验室 · 批次复盘</title>
+<style>
+:root{color-scheme:light;--paper:#f6f7f3;--ink:#192d29;--muted:#4d625c;--line:#c9d6ce;--accent:#116052;font:16px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}main{max-width:72rem;margin:auto;padding:2.25rem clamp(.9rem,4vw,3rem) 5rem}header{border-bottom:2px solid var(--ink);padding-bottom:1.1rem}.eyebrow{color:var(--accent);font-size:.84rem;font-weight:700;letter-spacing:.07em}h1,h2,h3,p,dl,dd{margin:0}h1{font-size:clamp(1.65rem,4vw,2.5rem);line-height:1.25;margin:.35rem 0}h2{font-size:1.25rem}h3{font-size:1rem}.note,dt{color:var(--muted)}.note{font-size:.92rem}.filters{display:grid;grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr));gap:1rem;padding:1rem 0;background:var(--paper);border-bottom:1px solid var(--line)}label{font-weight:650;font-size:.84rem;min-width:0}select{display:block;width:100%;min-height:44px;margin-top:.25rem;padding:.45rem .65rem;border:1px solid #899e94;border-radius:.3rem;background:white;color:var(--ink);font:inherit;font-size:.97rem}select:focus-visible,summary:focus-visible{outline:3px solid #007860;outline-offset:3px}.section-head{margin:1.65rem 0 .65rem}#scope{color:var(--accent);font-weight:600}.stats,.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:0 .85rem}.stats{border-block:1px solid var(--line);background:#fff;padding:.4rem 1rem}.stats>div,.facts>div{padding:.5rem 0;min-width:0}dt{font-size:.84rem}dd{font-weight:600}.stats dd{font-size:1.08rem}.gaps{display:flex;flex-wrap:wrap;gap:.35rem 1.8rem}.gaps>div{display:flex;align-items:baseline;gap:.45rem}.gaps dd{font-size:.96rem}.subhead{margin:1rem 0 .35rem}.method{margin-top:.45rem}.game{border-top:1px solid var(--line)}.game:last-child{border-bottom:1px solid var(--line)}summary{cursor:pointer;padding:.8rem .4rem;font-weight:650}summary:hover{background:#eaf0eb}summary::marker{color:var(--accent)}.scoreline{color:var(--muted);font-weight:500;font-size:.9rem;margin-left:1rem}.detail-body{background:#fff;border:1px solid var(--line);margin:0 0 .8rem;padding:.45rem 1rem 1rem}.detail-body h3{margin-top:.85rem}.comparison{background:#edf4ef;padding:.25rem .65rem}.simulation{margin-top:.95rem;border:1px dashed #829a8d;padding:0 .7rem .65rem}.simulation h3{margin-top:.55rem}ul{margin:.2rem 0;padding-left:1.3rem}li+li{margin-top:.3rem}.empty{padding:.8rem 0;color:var(--muted)}[hidden]{display:none!important}@media(min-width:760px){.filters{position:sticky;top:0;z-index:1}}@media(max-width:580px){main{padding-top:1.25rem}.filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem .7rem}.filters label:first-child{grid-column:1/-1}.stats,.facts{grid-template-columns:repeat(2,minmax(0,1fr))}.scoreline{display:block;margin-left:1rem}.detail-body{padding-inline:.65rem}}@media print{.filters{position:static}body{background:white}.game{break-inside:avoid}}
+.stats{grid-template-columns:repeat(3,minmax(0,1fr))}.facts:first-child{grid-template-columns:2fr 2fr 1fr 1fr;font-size:.9rem}.filters{position:sticky;top:0;z-index:1}.game{scroll-margin-top:108px}.scoreline{display:inline-block}.simulation{padding-bottom:.45rem}
+@media(min-width:1150px){.stats{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@media(max-width:730px){.filters{grid-template-columns:1fr 1fr;gap:.5rem;padding:.55rem 0}.filters label:first-child{grid-column:span 2}.facts:first-child,.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.game{scroll-margin-top:174px}.scoreline{display:block;margin-left:0}}
+@media(max-height:560px){.filters{position:static}}
+</style>
+</head>
+<body><main>
+<header><p class="eyebrow">预测策略实验室　/　离线快照</p><h1>批次复盘</h1><p class="note">历史回放，非前瞻实绩。V2 使用 V1 存档在原回答完成时已有的资料重建。页面展示算法判断，模型当时的最终答复另存。</p></header>
+<section class="filters" aria-label="报告筛选"><label for="batch">批次<select id="batch"></select></label><label for="market">玩法<select id="market"><option value="total">总分</option><option value="spread">让分</option></select></label><label for="version">版本<select id="version"><option value="v2">V2</option><option value="v1">V1</option><option value="market">市场基线</option></select></label></section>
+<noscript>请启用 JavaScript 以查看本地快照，无需联网。</noscript>
+<section aria-labelledby="overview"><div class="section-head"><h2 id="overview">样本与表现</h2><p class="note" id="scope" role="status"></p></div><div id="summary"></div></section>
+<section aria-labelledby="games-heading"><div class="section-head"><h2 id="games-heading">逐场核对</h2><p class="note">展开对阵，核对同一场的点估计、终场比分和判断依据。</p></div><div id="games"></div></section>
+<footer class="note" id="fingerprint"></footer></main>
+<script type="application/json" id="report-data">__REPORT_DATA__</script>
+<script>
+(() => {
+  'use strict';
+  const byId = id => document.getElementById(id);
+  const batches = JSON.parse(byId('report-data').textContent).batches || [];
+  const batch = byId('batch'), market = byId('market'), version = byId('version');
+  const none = '暂无可评样本';
+  const words = new Map(Object.entries({pass:'观望',lean:'有方向',Pass:'观望',Over:'大分',Under:'小分',win:'胜',loss:'负',push:'走盘',no_final:'无终场比分',missing:'缺报价',no_quote:'缺报价',stale:'报价过期',quote_time:'报价过期或时点不明',ok:'有效',valid:'有效',fresh:'有效',no_pair:'无双边报价',no_line:'缺盘口',line_mismatch:'双边盘口不匹配',no_price:'缺有效赔率',no_estimate:'缺点估计',on_line:'估计与盘口相同'}));
+  const text = (v, fallback='未记录') => v == null || v === '' ? fallback : String(v);
+  const points = n => n == null ? '不可评' : String(Number(n.toFixed(6)));
+  const term = (v, fallback) => words.get(v) ?? text(v,fallback);
+  const fraction = (yes,n) => yes != null && n > 0 ? `${yes} / ${n}` : none;
+  const el = (tag, content, cls) => {
+    const e = document.createElement(tag);
+    if (content != null) e.textContent = content;
+    if (cls) e.className = cls;
+    return e;
+  };
+  function facts(rows, cls='facts') {
+    const dl = el('dl',null,cls);
+    for (const [label,value] of rows) {
+      const item = el('div'); item.append(el('dt',label),el('dd',text(value))); dl.append(item);
+    }
+    return dl;
+  }
+  function overview(s, v) {
+    const section = byId('summary');
+    const readings = [['批次场次',s.n],['有终场比分',fraction(s.scored,s.n)],['三方同场可比',fraction(s.error_n,s.n)],
+      ['平均绝对误差（分）',s.error_n ? s.mae : none],['平均偏差（分）',s.error_n ? s.bias : none],['落入区间 / 可评区间',fraction(s.inside,s.interval_n)]];
+    section.append(facts(readings,'stats'),el('p','平均误差和偏差只比较三方均有估计且已完赛的场次。偏差 = 估计 − 实际，正数表示高估。','note method'),el('h3','数据缺口','subhead'),facts([
+      ['无终场比分',s.no_final],['所选版本缺点估计',s.no_estimate],['V2 缺有效报价',s.missing_quote],['V2 报价过期或时点不明',s.stale_quote],['无预测区间',s.no_interval]],'gaps'));
+    section.append(el('h3','回放判断方向','subhead'));
+    if (v !== 'v2') {
+      section.append(el('p',v === 'v1' ? 'V1 只对照点估计与区间；旧分档方向不纳入覆盖率或命中率。' : '市场基线只对照点估计，不产生方向或命中率。','note')); return;
+    }
+    const settled = s.wins != null && s.losses != null ? s.wins+s.losses : null;
+    section.append(facts([['方向覆盖',fraction(s.decisions,s.decision_n)],['报价无效的方向',s.unusable_leans],['胜 / 负 / 走盘',[s.wins,s.losses,s.pushes].map(n=>text(n,'—')).join(' / ')],['方向命中（胜 / 胜负）',s.hit_rate == null ? none : fraction(s.wins,settled)]],'gaps'),
+      el('p',(s.decisions === 0 && s.n > 0 && !s.unusable_leans ? '该批次此玩法没有回放判断方向。' : '')+'覆盖分母只计有有效报价的回放判断（包括观望，不要求已有赛果）。命中率只看已分胜负的方向。','note method'));
+  }
+  function list(parent, title, items, empty) {
+    parent.append(el('h3',title));
+    if (!items.length) { parent.append(el('p',empty,'note')); return; }
+    const ul=el('ul'); for (const item of items) ul.append(el('li',item)); parent.append(ul);
+  }
+  function game(r, v, unit) {
+    const detail=el('details',null,'game'), head=el('summary');
+    head.append(el('span',`${text(r.home,'未知主队')}（主） 对 ${text(r.away,'未知客队')}（客）`));
+    const score=Array.isArray(r.score) ? r.score.join(' : ') : '无终场比分';
+    head.append(el('span',`比分 ${score}　·　绝对误差 ${points(r.error)}${r.paired?'':'（不计入同场均值）'}`,'scoreline')); detail.append(head);
+    const body=el('div',null,'detail-body'); detail.append(body);
+    body.append(facts([['赛事编号',r.event_id],['预测时点',r.as_of],['V2 平台',r.book],['V1 平台',r.old_book]]),
+      el('h3',`同场对照 · ${unit}（分）`), facts([['V1 点估计',text(r.v1,'无估计')],['V2 点估计',text(r.v2,'无估计')],['市场基线',text(r.market,'无市场基线')],['实际值',text(r.actual,'无终场比分')]],'facts comparison'),
+      el('h3','所选版本'),facts([['点估计',text(r.estimate,'无估计')],['绝对误差（分）',points(r.error)],['预测区间',Array.isArray(r.interval) && r.interval.length===2 ? r.interval.join(' 至 ') : '无预测区间'],['V2 报价状态',term(r.quote_state)],['状态',term(r.status)],['方向',v==='v2'?term(r.side,'无方向'):'不纳入方向评估'],['结算',v==='v2'?term(r.result,'未结算'):'不适用']]),
+      el('h3','V2 回放判断'),el('p',`原始状态：${term(r.v2_status)}。以下情景和限制来自 V2，不是所选版本的结算。`,'note'));
+    list(body,'V2 当时双边报价（含过期记录）',(r.quotes || []).map(o=>`${term(o.name)}　盘口 ${text(o.point)}　赔率 ${text(o.price)}`),'缺报价');
+    list(body,'情景估计',(r.scenarios || []).map(s=>`${text(s.label)}：${text(s.value,'无估计')}`),'无情景记录');
+    list(body,'阻挡原因',Object.entries(r.gates || {}).map(([code,g])=>`${code} · ${text(g.category)}｜触发：${(g.triggers || []).join('；') || '未记录'}｜待补：${text(g.need)}`),'无已记录阻挡');
+    const sim=el('section',null,'simulation'); body.append(sim);
+    list(sim,'历史模拟 · 仅移除单项阻挡',(r.simulation || []).map(s=>{
+      if (s.group==='still_blocked') return `移除 ${s.removed} 后仍被 ${s.remaining.join('、')} 阻挡，不产生方向。`;
+      const q=s.shadow_quote;
+      const quote=q && typeof q==='object' ? `盘口 ${text(q.point)}，赔率 ${text(q.price)}` : text(q,'无可执行报价');
+      const result=s.has_final===false?'无终场比分':term(s.result,'不可评');
+      return `移除 ${text(s.removed)}｜方向：${term(s.shadow_side,'无方向')}｜${quote}｜模拟结算：${result}${s.missing?'（'+term(s.missing)+'）':''}`;
+    }),'本场没有单项阻挡模拟记录。');
+    sim.append(el('p','模拟不改变回放判断，不计入方向覆盖或命中率。','note')); return detail;
+  }
+  function refresh() {
+    const current = batches[batch.selectedIndex];
+    byId('fingerprint').textContent=current?'固定批次完整编号：'+current.id:'';
+    const view = current?.views?.[market.value]?.[version.value];
+    const summary=byId('summary'), games=byId('games'); summary.replaceChildren(); games.replaceChildren();
+    if (!view) {
+      byId('scope').textContent=current?'此组合没有记录。':'没有可查看的批次。';
+      summary.append(el('p',none,'empty')); games.append(el('p','暂无比赛明细。','empty')); return;
+    }
+    const unit=market.value==='spread'?'主队净胜分（主分 − 客分）':'两队总分';
+    byId('scope').textContent=`${market.selectedOptions[0].text} · ${version.selectedOptions[0].text}　｜　${view.rows.length} 条明细　｜　比较单位：${unit}`;
+    overview(view.summary,version.value);
+    const rows=document.createDocumentFragment(); for (const row of view.rows) rows.append(game(row,version.value,unit));
+    games.append(rows); if (!view.rows.length) games.append(el('p','暂无比赛明细。','empty'));
+  }
+  for (const b of batches) { const option=el('option',`批次 ${batch.length+1} · ${text(b.id).slice(0,12)}`); option.title=text(b.id); option.value=text(b.id); batch.append(option); }
+  for (const control of [batch,market,version]) { control.disabled=!batches.length; control.addEventListener('change',refresh); }
+  refresh();
+})();
+</script></body></html>

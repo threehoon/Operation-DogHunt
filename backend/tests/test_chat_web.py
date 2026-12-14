@@ -198,6 +198,25 @@ class ToolTests(unittest.TestCase):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_selected_prediction_fills_missing_status_before_model_within_budget(self):
+        item = {'home':'Boston Celtics','away':'San Antonio Spurs','commence_time':'2099-12-12T01:10:00Z',
+                'checks':['injuries','lineups']}
+        data = {'selection': {'event_id':'evt'},'analysis':{'evt':item}}
+        messages = [ChatMessage(role='user', content='分析这场大小分')]
+        with patch.object(agent,'request_json',AsyncMock(return_value=ModelTurn(reply='test', model='m', usage=None,tool_calls=[]))), patch.object(tools, 'web',return_value={'ok':False,'error':'未取得'}) as web:
+            plan = asyncio.run(agent.plan(settings(chat_agent_max_tool_calls=1),messages,'提示',data))
+            self.assertEqual(plan.uses[0][:2], ('web_fact', False))
+            self.assertEqual(web.call_count, 1)
+            self.assertIn('2099-12-11',web.call_args.args[0]['query'])
+        self.assertIn('pass',agent.rules(settings()))
+
+    def test_local_only_request_cannot_be_overridden_by_tool_call(self):
+        call = ToolCall(id='x',name='web_fact',arguments='{"kind":"injuries","query":"NBA lineups"}')
+        turn = ModelTurn(reply='',model='m',usage=None,tool_calls=[call])
+        with patch.object(agent,'request_json',AsyncMock(return_value=turn)), patch.object(tools,'web',return_value={'ok':True}) as web:
+            asyncio.run(agent.plan(settings(chat_agent_max_tool_calls=1), [ChatMessage(role='user',content='仅本地分析')], '提示',{}))
+            web.assert_not_called()
+
     def test_agent_refuses_web_calls_beyond_the_budget(self):
         calls = [ToolCall(id=f"c{i}", name="web_fact", arguments='{"query":"Rockets injury report","kind":"injuries"}') for i in range(5)]
         turns = [ModelTurn(reply="", model="m", usage=None, tool_calls=[call]) for call in calls]

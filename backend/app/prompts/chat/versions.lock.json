@@ -1,13 +1,13 @@
 {
   "active": [
-    "chat_role_v1",
+    "chat_role_v2",
     "chat_sources_v7",
-    "chat_odds_v12",
-    "chat_method_v9",
-    "chat_output_v8"
+    "chat_odds_v13",
+    "chat_method_v10",
+    "chat_output_v10"
   ],
   "addons": {
-    "agent": "chat_agent_v3"
+    "agent": "chat_agent_v4"
   },
   "files": {
     "chat_agent_v1": {
@@ -22,9 +22,17 @@
       "sha256": "d380b4d8ef7ada59fde9fd5d2f3268b67894368fff41956fe04b58affb2c601d",
       "chars": 611
     },
+    "chat_agent_v4": {
+      "sha256": "4cdd40e52a82a86c73b1f2a3848b9ff345f0c089034de7c0ba7aa7c5e95ae1ac",
+      "chars": 649
+    },
     "chat_method_v1": {
       "sha256": "3859398df22f1515c7b9ae5c1abebdc6cd36d572a7ba14c3625ecdd533c867a5",
       "chars": 526
+    },
+    "chat_method_v10": {
+      "sha256": "d84504564b02e9c980970fadcf6346a9d0f80c6a00741bc1e6817e8902882354",
+      "chars": 467
     },
     "chat_method_v2": {
       "sha256": "b98cb91f6655d468324bd1f61b72de79d25c054056c4578810f312389cfa8729",
@@ -74,6 +82,10 @@
       "sha256": "53152da98377fff8d900bacdc790348cebdea692028b387d3d4424194cacd36e",
       "chars": 1386
     },
+    "chat_odds_v13": {
+      "sha256": "2c98cb3d1b277ba7ee7828b9ba6a7685cfb239e2b168c9acda52de3f96f6b490",
+      "chars": 767
+    },
     "chat_odds_v2": {
       "sha256": "1765730c38c1fa1646b81f23581b9670301a20d9cc86048e82299706189ccee4",
       "chars": 1002
@@ -110,6 +122,10 @@
       "sha256": "01a277d874cc285fa2e002ffaec13fbd961e03920983738842b0923e3f82958f",
       "chars": 749
     },
+    "chat_output_v10": {
+      "sha256": "b74ca3ad1e80282ab159899c91f32055470dbfe71b43c6adc50d4e64d73102d5",
+      "chars": 322
+    },
     "chat_output_v2": {
       "sha256": "a094b3f1c3185ad477c39f55feecb89318668a98f3d0d97b69ad8e1f9024b616",
       "chars": 798
@@ -138,9 +154,17 @@
       "sha256": "c5405b50847c31fda0b2f9fa142f99a6624ead4a8eeec7166ed4a991a4bf1b59",
       "chars": 417
     },
+    "chat_output_v9": {
+      "sha256": "160f9c89875f0641c7b72bec0d6689c1ecfc48a33032a2f5bdd5863e15cc734e",
+      "chars": 220
+    },
     "chat_role_v1": {
       "sha256": "c65aab4c4950e9a5a65af469c519d43dfc1e3e4fe2d65bb953fbdd4b7e676ec6",
       "chars": 246
+    },
+    "chat_role_v2": {
+      "sha256": "17b2f47e31ad30a17ba7956666b667c1c552785abbd5025573f576800b67d5c7",
+      "chars": 229
     },
     "chat_sources_v1": {
       "sha256": "6a7e6096d3e1a125749fb870e6f12f174632c730f4ec7f2cbe1ac4e911ba595f",
@@ -171,6 +195,6 @@
       "chars": 314
     }
   },
-  "static_sha256": "88b4045f764b4b89826a929354e1c1899ac9400b02af8d6765a4fc8835693c5c",
-  "static_chars": 2678
+  "static_sha256": "587b749535f7fb3511a920622c1f40a2a5aada326938dce132866870a301ffe0",
+  "static_chars": 2103
 }

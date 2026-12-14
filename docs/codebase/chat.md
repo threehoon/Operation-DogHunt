@@ -2,6 +2,18 @@
 
 [返回父块](../../CODEBASE.md)
 
+## 聊天判断归档（2026-12-14，本机已启用）
+
+[聊天服务](../../backend/app/services/chat/service.py)在流式和普通请求结束时检查 `DOGHUNT_FORECAST_ARCHIVE`，代码默认关，本机日常版已开启。[对话适配](../../backend/app/services/forecast/conversation.py)将比赛快照、公开回答、版本及获准的经验编号与批准摘要交给[预测档案](../../backend/app/services/forecast/archive.py)，不保存内部推理或记忆上下文。`explicit-lines-v3` 支持单场先解释、末尾按玩法明确最终判断。解释、假设、赛后与中断不计为赛前推荐。撤销、最终观望和含糊的更新不能把旧方向带回最终成绩。程序和模型单独记录。方向必须与选中平台的双边分值和有效赔率一致，报价截至锁定不超过 15 分钟。时间或场次冲突保留原回答并提示人工核对。离线替身及真实 PostgreSQL 验证通过，未测试真实模型遵循率。
+
+## 策略研究交接（2026-12-14，`6ebf937` 加工作区）
+
+[采样](../../backend/app/services/strategy_lab/capture.py)保留原美东 12 月 14 日协议。新批次和日常三档使用经核对的历史报价，缺历史时只将无法核实的倾向标为资料不足，并留存原依据。两种玩法的当期双边报价仍须有效。[历史对照](../../backend/app/services/strategy_lab/diagnostics.py)仅对固定 r2 批次和已知旧版写入器摘要重算，核对预测及报告。使用 `summary.report()` 复验，普通批次重放仍严格检查版本。
+
+[复验证据](../../backend/app/services/strategy_lab/review_evidence.py)按美东日、主客队及别名去重，核对假设登记后的至少 120 场、12 天和完整整日副本。复验、批准及引用时重算主时点、终场与证据摘要。轮换否决另外核对至少 40 个胜负方向、原赔率净值和反例。资料缺失、更正、摘要变化或撤回会停止新引用。自由表述的结论仍需独立人员确认。`python -m app.services.strategy_lab.review_evidence validation.json` 只生成 `result_ref`，轮换否决加 `--rotation-veto`。当前仅开手动送审。
+
+[publication.audit](../../backend/app/services/strategy_lab/publication.py) 从独立目录只读校验四档计划、登记源、额度日志、锁定时点、赛程和盘口原件，重算预测并对照比分、有效结算版本和日报。提供各玩法六对时点的共同比赛 ID 和 MAE。`--require-final` 拒绝缺证、未完成或范围未知的批次；不修改采集器或数据库。`research.live_rows` 只从通过核验的日期抽取主档，缺失留在分母。`run` 校验时段、重复比赛、每候选训练共同样本与选型时钟；未见期明细到期且冻结匹配后才输出。[review.read_status](../../backend/app/services/strategy_lab/review.py) 可按假设编号只读回放提议、复验、批准和撤回；缺库或非法事件拒绝采信。漏采不计作轮换完整反例。重算提议摘要也必须通过样本量、对阵、可推翻条件及资料时间检查。每次追加也在写锁内重验该假设的完整历史。样本的美东比赛日不得早于赛前观察日或晚于审核当日。[summary.report](../../backend/app/services/strategy_lab/summary.py) 仅复算指定 r2 冻结批次和已核验的前瞻整日，分玩法返回逐场历史对照、预登记进度和取舍，不提供未见期逐场数据。[经验发布](../../backend/app/services/strategy_lab/experience.py)仅在记忆开启且指定审核簿、发布名单、FanDuel 选场和单一玩法时读取。每轮校验完整审核历史、批准摘要与有效期，撤回或错误停用，正文不复制进长期库。产品提议用 `Journal.propose_existing`，只打开已有审核簿，在同一写锁下重放全簿并按原始证据摘要去重。手工 `forecast_` 候选的独立复验材料必须以布尔字段 `rotation_veto` 说明是否涉及轮换否决。涉及时沿用至少 40 个已结算方向的门槛。[版本演练](../../backend/app/services/strategy_lab/releases.py)只记录隔离版本变更，审批绑定算法、玩法、把握、模型、提示词和报告摘要，不能向聊天或正式策略发布。`test_lab*.py` 离线 142 项通过，含未缩小样本门槛的合成测试；真实日仍在采样。详见[实验室进度](../plans/2026-12-13-预测策略实验室与迭代执行文档.md)。
+
 ## 长期记忆召回（2026-12-11）
 
 Docker 默认开启记忆读取，聊天归档的顶层 memory_ids 记录实际注入的编号，memory_recall_ms 记录耗时。Docker 最多等 3 秒检索。隔离网页使用真实模型时，归档 6f57f4fca94d 的首位编号与预期相同，211 毫秒完成检索，页面复制的回复与归档一致。自动抽取默认关闭。 [本机存储与验证](storage.md)
@@ -16,10 +28,10 @@ Docker 默认开启记忆读取，聊天归档的顶层 memory_ids 记录实际�
 
 ## 负责什么
 
-聊天把用户问题、已保存的盘口快照、赛程、伤病、整季实力和球队效率整理成一份给模型看的“背景资料”，再连同固定提示词发给模型。2026-11-15 起，后端在调用模型前先为每场比赛算一张“分析卡”：列出各项依据、给出让分和大小分倾向、信心和预计分差范围；模型只负责解释分析卡，除非用户提供新的 B 级信息（规则 D1），不推翻卡上的倾向。
+聊天将保存的快照交给赛前模型做独立预测，分析卡先于文字送达。模型解释推导并检查反证，新增事实可让它在文字中撤销倾向，但不能把观望升级；数值与历史统计依据服务端原卡。
 
 边界：
-- 本模块不取外部数据，只读取 [外部数据与后台取数](data-sources.md) 保存的文件。
+- 预测数值仅读取[已保存快照](data-sources.md)；开启 Agent 且配置检索后，单场预测可用 `web_fact` 补查，网页摘要不自动改写数值。
 - 与 `services/analysis`（[功能块框架](blocks.md)）无关，两者互不调用。
 - 模型请求本身在 [backend.md](backend.md) 的 `integrations/llm.py`。
 
@@ -42,7 +54,15 @@ Docker 默认开启记忆读取，聊天归档的顶层 memory_ids 记录实际�
 | [match_analysis/\_\_init\_\_.py](../../backend/app/services/match_analysis/__init__.py) | `analyze`、`analyze_event` | 每场比赛算一张分析卡 |
 | [card.py](../../backend/app/services/match_analysis/card.py) | `Card`、`Factor`、`Lean`、`RANK_*`、`CARD_VERSION` | 分析卡结构和依据排序 |
 | [factors.py](../../backend/app/services/match_analysis/factors.py) | `strength`、`pace`、`rest`、`injury`、`movement`、`price` | 各项依据和阈值 |
-| [lean.py](../../backend/app/services/match_analysis/lean.py) | `pick_side`、`confidence`、`expected_range`、`build_lean` | 选边、信心、预计范围 |
+| [forecast.py](../../backend/app/services/match_analysis/forecast.py)、[decision.py](../../backend/app/services/match_analysis/decision.py)、[replay.py](../../backend/app/services/match_analysis/replay.py) | `fit`、`matchup`、`decide`、`report` | V2 比分、压力测试与重放；旧 lean.py 不再参与实时决策 |
+| [strategy_lab/batch.py](../../backend/app/services/strategy_lab/batch.py) | `collect`、`freeze`、`replay` | 独立研究入口，不被聊天调用。固定归档中赛前已完成回答的来源，重算 V2 原卡；赛果在预测之后配对。旧 `match_analysis.replay` 仍按请求开始时刻跑活动归档，实验批次按回答完成时刻回放，不把推演当成当时展示过的 V2。验收见[执行文档](../plans/2026-12-13-预测策略实验室与迭代执行文档.md)。 |
+| [labels.py](../../backend/app/services/strategy_lab/labels.py)、[diagnostics.py](../../backend/app/services/strategy_lab/diagnostics.py) | `freeze_labels`、`inspect` | 前者按美东比赛日和有序主客队冻结独立终场版本；后者将固定 V2 卡中的理由分组，按场和玩法统计出现、唯一与组合。均不读写注单与试点账本。 |
+| [ablation.py](../../backend/app/services/strategy_lab/ablation.py)、[report.py](../../backend/app/services/strategy_lab/report.py)、[报表模板](../../backend/app/services/strategy_lab/report_view.html) | `simulate`、`views`、`export` | 校验指定的冻结批次，分玩法比较市场、V1 和 V2 的同场误差。离线 HTML 仅展示选定字段，单项解除限制的模拟结果单列，导出拒绝覆盖已有文件。 |
+| [sampling.py](../../backend/app/services/strategy_lab/sampling.py)、[sandbox.py](../../backend/app/services/strategy_lab/sandbox.py)、[capture.py](../../backend/app/services/strategy_lab/capture.py) | `plan`、`Sandbox.register/tick/history`、`build_capture` | 由本地赛程列清单和预算。演练由注入的时钟和数据驱动，临时 SQLite 留存各版赛程、四档状态、双边报价、资料时点和 V2 原卡。没有历史盘口时，可能给出方向的判断暂缓锁定。改期后若新版本采到与旧版本已锁槽相同的盘口字节，记 `missing/board_reused_after_reschedule`，不再当成新预测。无常驻任务、外部取数或正式库写入。 |
+| [settle.py](../../backend/app/services/strategy_lab/settle.py)、[day.py](../../backend/app/services/strategy_lab/day.py) | `evaluate`、`Settler.apply/read`、`report`、`compare` | 结算只读已锁预测与本地比分：未开赛或进行中记 `pending`，延期/取消记 `void`，非方向性判断记 `no_decision`，只有终场才用 `report.verdict` 评分。重复结算不新增样本，比分订正追加 `revision` 并保留旧结果，预测改变直接报错；只写自有 `settlements` 表，不碰注单与试点账本。全日报告按计划里的应采时点对照沙箱实际状态，列出应采、已采、漏采、过期、待结算与旧版本额外槽，并给出同场各时点的估计差。两者均为离线函数与隔离库，不做外部取数。 |
+| [v3.py](../../backend/app/services/strategy_lab/v3.py)、[research.py](../../backend/app/services/strategy_lab/research.py) | `features`、`archive_rows`、`live_rows`、`run` | 总分和让分使用独立研究指标。V3-A 从回合数与攻防效率估双方得分。B/C/D 分别检验对位、轮换和体能赛制；特征缺失按场保留。固定批次只用于诊断；拟合、选型和未见测试使用按美东日期预注册的前瞻窗口。保留 V2，实验命令不修改聊天或提示词。 |
+| [review.py](../../backend/app/services/strategy_lab/review.py) | `draft`、`Journal` | AI 复盘输出候选假设、比赛时点、反例和推翻条件；本地 SQLite 逐次追加提议、独立复核、人工批准及撤回。聊天没有从这份表中读经验的入口。 |
+| [lab_real_sampler.py](../../scripts/lab_real_sampler.py)、[lab_real_day.py](../../scripts/lab_real_day.py) | 单日采样与只读报告 CLI | 在授权额度内复用已有盘口和赛程客户端，使用完整日期清单、固定窗口、私有临时目录和独立结算。只读本地伤病、整季快照和球队效率。12-14 美东比赛日 11 场已登记，等待终场报告。 |
 | [cache.py](../../backend/app/services/match_analysis/cache.py) | `MAX_CARDS`、`clear` | 进程内分析卡缓存 |
 | [test_chat.py](../../backend/tests/test_chat.py) / [test_match_analysis.py](../../backend/tests/test_match_analysis.py) / [test_chat_agent.py](../../backend/tests/test_chat_agent.py) / [test_chat_session.py](../../backend/tests/test_chat_session.py) / [test_chat_usage.py](../../backend/tests/test_chat_usage.py) | 54 项 / 42 项 / 44 项 / 20 项 / 10 项 | 离线测试 |
 
@@ -84,34 +104,19 @@ Docker 默认开启记忆读取，聊天归档的顶层 memory_ids 记录实际�
 - `context/payload.py` 的 `serialize_context` 省略分析卡中可由比赛索引或报价取得的字段、因素排序和空数值。盘口、来源分节及倾向、把握、预计范围和缺失项保留。SSE 与结构化存档继续使用完整分析卡。
 - 代码注释估算：每场明细约 4.7 千字，加 8 个平台报价约 8 千字；15 场约 12 万字。
 
-## 分析卡怎么算
+## 分析卡怎么算（2026-12-13，6ebf937 加工作区）
 
-`analyze(board, events, book, signals, sections, history, stats)` 对每场比赛调 `analyze_event`，返回 `{event_id: 卡片字典}`。`signals` 为空时自己算 `market_signals`。卡片版本 `match_analysis_v1`。
-
-- 依据行，按顺序为：实力、伤病、休息（只算让分）、让分盘口移动、让分报价、节奏、总分盘口移动、总分报价。
-- 依据排序：新伤病和盘口移动 1，实力或节奏差 2，报价 3，休息 4，兜底 6。
-- 主要阈值（`factors.py`）：让分差 3、总分差 4、双方至少 5 场、主场优势 2 分、盘口移动 1 分。
-  - 实力：优先用整季 `model_home_margin`（来源写明实力分和 home_edge）；没有时用近期战绩分差 + 2。双方都满 5 场才能当理由。战绩和整季方向相反时加备注。
-  - 节奏：优先用球队效率的预计总分，否则用双方场均总分的平均值。
-  - 休息：背靠背或 4 天 3 场算疲劳；至少休 1 天且不疲劳算休息充足。本场不在赛程表里时只作参考，不当理由。
-  - 伤病：一方有 `new_since_last_game` 为 True 的缺阵球员时，指向对手。False 表示已计入，null 表示未知；双方都有新伤病时抵消。待定（Day-To-Day）单独列出。数据超过 12 小时或本场不在名单里时加备注。伤病只有在来源可用且未过期时才算“已知”。
-  - 盘口移动：共识变化至少 1 分；让分看主队让分是否变得更负。
-  - 报价：只在选了平台时算，用 `better_for`。
-- 缺数据时在 `missing` 写明，如“实力与战绩（让分）”“伤病情况未知（让分、大小分）”“让分报价”。
-- 选边（`pick_side`）：按排序从前往后比；同一级两边都有理由时，取条数多的一边，相同就看下一级；都没有时按参考行或差值方向，最后默认主队或小分，并标为微弱倾向。
-- 信心（`confidence`）：
-  - 高：至少两类中等理由同向，其中有盘口移动、实力或节奏之一，没有反向理由，且伤病已知。
-  - 只有伤病和休息时最多为中，因为盘口通常已计入这两类信息。
-  - 只有报价、中等理由方向相反或微弱倾向时为低。
-- 预计范围：同向的实力或节奏差按一半调整（0.5–3 分），否则按信心调整（低 0.5、中 1、高 2）。范围宽 6 分（±3）。中点必须在所选盘口线有利的一侧，否则挪到线外半分。
-- 缓存：键包括卡片版本、比赛 id、平台、盘口和历史快照的抓取时间、各来源抓取时间、伤病是否过期，以及比赛 JSON 的 sha1 前 16 位。最多 64 张，LRU，只在进程内，重启后清空。
-- 设计取舍：排序沿用提示词 v7 的优先级（新伤病和盘口移动排在实力前）。所以 E-012 中实力差 9.6 分指向湖人，卡片仍选掘金、信心低。要改这一点，需要同时改 `card.py` 的排序和提示词。
+- `build_payload(..., as_of=...)` 为逐场 `analyze_event` 提供原始赛季和赛程；原始比赛行不直接塞进模型。只收开赛和决策前已取得、比赛日之前的同赛季终场，按日期和主客队去重。`fit` 逐日先预测再更新；每队至少 8 场，按联盟主客得分分拆攻守，8 场均值先验、两轮对手校正。历史误差来自同一算法；是按日期重建，不是逐天原始快照的实盘成绩。
+- `matchup` 给近十场、同档防守、联盟效率交叉、快慢节奏、中立场和单侧投篮压力情景。它们是敏感性检验而非独立选票；不将缺阵者场均分直接扣掉。缺球员分钟与赛制字段，不能自动确认中立场或量化轮换。`team_efficiency.projection` 仅保留为旧参照。
+- V2 `estimate` 与盘口无关，`expected` 为点估计加历史误差 P10/P90（不足 80 场留空）；`distribution` 重放上、下和走盘次数。`decide` 按所选平台或最接近共识的双边同线报价判断，缺玩法返回 null。方向不稳、缺关键资料、时效、赛程体能或阵容存疑、明显变盘、剔除走盘后 Wilson 保守下界未过 1/赔率，均 `status=pass`，不提供方向概率。`lean` 仅为未校准信号，不是盈利结论。
+- 进程内分析卡缓存含数据内容及各玩法报价、开赛边界。实盘和重放只看决策、当前快照和开赛前的历史，当前盘口计入最近 60 份；缺报价时间或超过 15 分钟时不能给方向。`_age_snapshot` 在追问时重查钉住的报价、伤病和效率时效。Agent `_preflight` 按 `checks` 补查第一项赛程、伤病或首发缺口，算入原有工具和联网预算；仅在配置检索、单场预测且未要求离线时触发。没有真实联网验收。
+- `backend/` 执行 `.venv/bin/python -m app.services.match_analysis.replay`，或加 `--event` 与比赛 id 输出新旧卡。只读旧版已完成的赛前归档对应快照，结果只用于事后评分。22 场重放，21 场有本地赛果；全部观望。总分平均绝对误差旧 17.38、新 16.70、共识 17.48；净胜分 11.64、11.27、10.95。不是前瞻胜率。验证见 `tests/test_strategy_v2.py` 和父块。
 
 ## 提示词与锁文件
 
 - 模块顺序固定为 role、sources、odds、method、output。文件放在 `modules/{模块}/chat_{模块}_v{n}.md`。
-- 静态五模块之外有可选附加块：`modules/agent/` 的当前版本（现为 `chat_agent_v3`），只在 Agent 模式追加到提示里，由 `agent.py` 读取，不参与 `static_sha256`。锁文件的 `addons` 登记当前版本；缺登记、版本号与块名对不上、文件不是 UTF-8 或首行不符时 `addon()` 直接报错（Agent 路径按 503 失败），`check` 也报出；内容与哈希不一致只记 warning，存档 `summary.agent_prompt_locked` 记下这一轮是否已记录。
-- 当前启用 `chat_role_v1`、`chat_sources_v7`、`chat_odds_v12`、`chat_method_v9`、`chat_output_v8`，静态提示词为 2678 字；Agent 附加块为 `chat_agent_v3`（611 字）。模型按卡片解释，按玩法与因素区分净胜分、让分点和总分线；新资料或假设另作条件说明。
+- 静态五模块之外有可选附加块：`modules/agent/` 的当前版本（现为 `chat_agent_v4`），只在 Agent 模式追加到提示里，由 `agent.py` 读取，不参与 `static_sha256`。锁文件的 `addons` 登记当前版本；缺登记、版本号与块名对不上、文件不是 UTF-8 或首行不符时 `addon()` 直接报错（Agent 路径按 503 失败），`check` 也报出；内容与哈希不一致只记 warning，存档 `summary.agent_prompt_locked` 记下这一轮是否已记录。
+- 当前启用 `chat_role_v2`、`chat_sources_v7`、`chat_odds_v13`、`chat_method_v10`、`chat_output_v10`，静态 2103 字。`chat_agent_v4` 649 字。E-017、E-018 仅离线验证，未调用真实模型。
 - 2026-12-02 起回答里不再标注资料来源：等级、提供方、采集时间与链接都不写进正文和表格，等级只用于内部取舍，平台名保留；来源仍完整留在 `data/traces` 与分析卡里，供核对与校准。
 - `check` 会检查：
   - 启用顺序、文件名格式、根目录没有散放文件、所在文件夹与模块一致、首行为 `# 文件名`；

@@ -35,6 +35,8 @@ const teams: Record<string, [string, string, string]> = {
   'Washington Wizards': ['奇才', 'WAS', '#576f93'],
 }
 
+export const nbaTeams = Object.values(teams).map(([label, code]) => ({ label, code }))
+
 /** 返回 [中文名, 缩写, 队色]；演示数据里的虚构球队也从这里取，查不到的名字原样显示。 */
 export function team(name: string): [string, string, string] {
   const known = teams[name]

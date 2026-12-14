@@ -1,14 +1,16 @@
-"""比赛分析层：把 chat_method 第 3 到 6 条的确定规则放进代码，每场比赛算一张分析卡（D2）。
-
-模型只负责解释分析卡、回答追问；用户给出新消息（B 级资料）时才能推翻倾向，并写明原因（D1）。
-现有的功能块框架在 services/analysis/，和这里无关。
-"""
+"""赛前 V2：先估计比分、核验对位和数据时效，最后比较所选平台的实际报价。"""
+import hashlib
+import json
+from datetime import datetime, timezone, timedelta
 
 from app.schemas.odds import OddsBoard, OddsEvent
-from app.services.match_analysis import cache, factors
-from app.services.match_analysis.card import OVER, SPREAD, TOTAL, UNDER, Card
-from app.services.match_analysis.lean import build_lean
+from app.services.match_analysis import cache, factors, forecast
+from app.services.match_analysis.card import SPREAD, TOTAL, Card
+from app.services.match_analysis.decision import decide, matchup
+from app.services.odds.board import parse_time, STALE_SECONDS
+from app.services.odds.schedule import us_date
 from app.services.odds.signals import market_signals
+from app.services.odds.team_stats import season_end_year
 
 
 def _section(context: dict | None, event_id: str) -> dict | None:
@@ -21,60 +23,115 @@ def _fetched(context: dict | None) -> str | None:
     return context.get("fetched_at") if isinstance(context, dict) and context.get("status") == "available" else None
 
 
-def _line_picker(market: str, signal: dict, event: OddsEvent, book: str | None):
-    part = signal.get(market) or {}
-
-    def line(side: str) -> tuple[float | None, str | None]:
-        if book:
-            point = (part.get("selected") or {}).get("home_point" if market == SPREAD else "point")
-            if market == SPREAD and side == event.away_team and point is not None:
-                point = -point
-            return point, book
-        key = {event.home_team: "best_for_home", event.away_team: "best_for_away", OVER: "best_for_over",
-               UNDER: "best_for_under"}[side]
-        best = part.get(key) or {}
-        books = best.get("books") or [None]
-        return best.get("point"), books[0]
-
-    return line
+def _available(stamp, now: datetime, tip: datetime) -> bool:
+    try:
+        captured = parse_time(stamp)
+        return captured <= now and captured < tip
+    except (ValueError, AttributeError, TypeError):
+        return False
 
 
-def analyze_event(event: OddsEvent, book: str | None, signal: dict, sections: dict[str, dict | None]) -> Card:
-    """event 带全部平台（用来算共识）；book 是选场时的平台。sections 是 payload 里各项资料的整段。"""
+def _fresh_quote(stamp, snapshot, now: datetime, tip: datetime) -> bool:
+    if not _available(stamp, now, tip) or not _available(snapshot, now, tip):
+        return False
+    updated = parse_time(stamp)
+    return updated <= parse_time(snapshot) and (now-updated).total_seconds() <= STALE_SECONDS
+
+
+def _league(stats: dict) -> float | None:
+    teams = list((stats.get('teams') or {}).values())
+    if not teams or any(not all((team.get(f) or 0) > 0 for f in ('pace','pts','games')) for team in teams):
+        return None
+    return 100 * sum(t['pts'] * t['games'] for t in teams) / sum(t['pace'] * t['games'] for t in teams)
+
+
+def analyze_event(event: OddsEvent, book: str | None, signal: dict, sections: dict) -> Card:
     home, away = event.home_team, event.away_team
-    spread_part, total_part = signal.get(SPREAD) or {}, signal.get(TOTAL) or {}
-    home_point, total = spread_part.get("consensus_home_point"), total_part.get("consensus")
-    market_margin = -home_point if home_point is not None else None
-    # 共识有报价不代表所选平台也有；缺失时不能用其他平台的线代替。
-    spread_quoted = home_point is not None and (not book or bool(spread_part.get("selected")))
-    total_quoted = total is not None and (not book or bool(total_part.get("selected")))
-    fetched = {name: _fetched(sections.get(key)) for name, key in
-               (("schedule", "schedule_rest"), ("injuries", "injuries"), ("season", "season_strength"), ("team_stats", "team_efficiency"))}
-    missing: list[str] = []
-    if not spread_quoted:
-        missing.append(f"{book} 让分报价" if book else "让分报价")
-    if not total_quoted:
-        missing.append(f"{book} 总分报价" if book else "总分报价")
-    form = _section(sections.get("team_form"), event.id)
-    rows = [
-        factors.strength(home, away, market_margin, form, _section(sections.get("season_strength"), event.id), fetched, missing),
-        factors.injury(home, away, sections.get("injuries"), _section(sections.get("injuries"), event.id), fetched, missing),
-        factors.rest(_section(sections.get("schedule_rest"), event.id), fetched, missing),
-        factors.movement(SPREAD, signal, home, away),
-        factors.price(SPREAD, signal, book),
-        factors.pace(total, form, _section(sections.get("team_efficiency"), event.id), fetched, missing),
-        factors.movement(TOTAL, signal, home, away),
-        factors.price(TOTAL, signal, book),
-    ]
-    rows = [r for r in rows if r is not None]
-    injuries = sections.get("injuries") or {}
-    known = injuries.get("status") == "available" and not injuries.get("stale")
-    card = Card(event.id, home, away, event.commence_time, book, home_point, total, rows, missing=missing,
-                sources={"odds": signal.get("movement", {}).get("latest_fetched_at"), **fetched})
-    card.spread = build_lean(SPREAD, [r for r in rows if r.market == SPREAD], home, away, market_margin if spread_quoted else None,
-                             _line_picker(SPREAD, signal, event, book), known)
-    card.total = build_lean(TOTAL, [r for r in rows if r.market == TOTAL], home, away, total if total_quoted else None,
-                            _line_picker(TOTAL, signal, event, book), known)
+    clock, raw = sections.get('_clock') or {}, sections.get('_raw') or {}
+    now = clock.get('now') or datetime.now(timezone.utc)
+    tip = parse_time(event.commence_time)
+    day = us_date(event.commence_time).isoformat()
+    year = season_end_year(tip)
+    point = (signal.get(SPREAD) or {}).get('consensus_home_point')
+    total = (signal.get(TOTAL) or {}).get('consensus')
+    stamps = {name: _fetched(sections.get(key)) for name, key in
+              (('schedule','schedule_rest'), ('injuries','injuries'), ('season','season_strength'), ('team_stats','team_efficiency'))}
+    stamps['odds'] = (signal.get('movement') or {}).get('latest_fetched_at')
+    card = Card(event.id, home, away, event.commence_time, book, point, total, sources=stamps)
+    valid = {key for key, stamp in stamps.items() if _available(stamp, now, tip)}
+    blockers = []
+    if now >= tip:
+        blockers.append('已过开赛时间，仅作档案')
+    if clock.get('stale') or 'odds' not in valid or (now-parse_time(stamps['odds'])).total_seconds() > STALE_SECONDS:
+        blockers.append('盘口时间失效，请更新')
+    season, schedule, stats = (raw.get(k) or {} for k in ('season','schedule','team_stats'))
+    if season.get('season') != year-1 or not _available(season.get('capture_completed_at', stamps['season']), now, tip):
+        valid.discard('season')
+    if stats.get('season') != year or (sections.get('team_efficiency') or {}).get('stale'):
+        valid.discard('team_stats')
+    # 赛程补整季漏掉的终场；只允许赛前已保存且同赛季的行，较新快照优先。
+    games = []
+    for key in sorted(valid & {'season','schedule'}, key=lambda k: parse_time(stamps[k])):
+        games.extend(g for g in raw[key]['games'] if f'{year-1}-08-01' <= g['date'] < day)
+    if 'season' not in valid:
+        card.evidence.append('整季快照不可用，仅从赛程补齐有比分的比赛。')
+    model = forecast.fit(games, day)
+    efficiency = _section(sections.get('team_efficiency'), event.id) if 'team_stats' in valid else None
+    cases = matchup(model, home, away, efficiency or {}, _league(stats) if efficiency else None, card.evidence, card.missing)
+    blockers.extend(card.missing)
+    rest = _section(sections.get('schedule_rest'), event.id) if 'schedule' in valid else None
+    injuries = sections.get('injuries') if 'injuries' in valid else None
+    injury = _section(injuries, event.id)
+    notes = [factors.rest(rest, stamps, card.missing), factors.injury(home, away, injuries, injury, stamps, card.missing)]
+    if not rest or not rest.get('listed_in_schedule'):
+        blockers.append('赛程未匹配')
+    elif notes[0] and notes[0].points_to:
+        blockers.append('体能不对称，尚无可靠修正')
+    if not injuries or injuries.get('stale') or not injury:
+        blockers.append('需更新伤病')
+    else:
+        if any(not injury[k].get('listed') for k in ('home','away')):
+            blockers.append('一方未列伤病，需核实名单')
+        pending = [p['player'] for k in ('home','away') for p in injury[k]['players']
+                   if p.get('status') != 'Out' or p.get('new_since_last_game') is not False]
+        if pending:
+            blockers.append('出场或轮换影响待核：'+'、'.join(pending))
+    if now < tip:
+        if not rest or not rest.get('listed_in_schedule'):
+            card.checks.append('schedule')
+        if not injury or not injuries or injuries.get('stale') or any(not injury[k].get('listed') for k in ('home','away')):
+            card.checks.append('injuries')
+        if injury and any(p.get('new_since_last_game') is not False or p.get('status') != 'Out'
+                          for k in ('home','away') for p in injury[k]['players']):
+            card.checks.append('lineups')
+    for row in notes:
+        if row:
+            row.is_reason, row.rank, row.points_to = False, None, None
+            card.factors.append(row)
+            card.evidence.append(row.note.replace("DunkAPI ", ""))
+    for market, line, label in ((SPREAD, point, '让分'), (TOTAL, total, '总分')):
+        risks = blockers.copy()
+        move = factors.movement(market, signal, home, away)
+        if move:
+            if move.is_reason and move.diff is not None:
+                risks.append('共识变动，需复核最新消息')
+            move.is_reason, move.rank, move.points_to = False, None, None
+            card.factors.append(move)
+            card.evidence.append(label+'：'+move.note)
+        choice = decide(event, book, market, line, model, cases[market], risks)
+        if not choice:
+            card.missing.append(f'{book+" " if book else ""}{label}报价')
+        else:
+            updated = next((m.updated_at for b in event.bookmakers if b.key == choice.book
+                            for m in b.markets if m.key == market+'s'), None)
+            card.sources[market+'_quote'] = updated
+            if not _fresh_quote(updated, stamps['odds'], now, tip):
+                if choice.status == 'lean':
+                    choice.point = -choice.point if market == SPREAD and choice.side == away and choice.point is not None else choice.point
+                    choice.status, choice.side, choice.confidence = 'pass', 'Pass', '未评级'
+                    choice.probability, choice.basis, choice.confidence_reason = None, [], ''
+                choice.confidence_reason = '；'.join(filter(None, (choice.confidence_reason, '该玩法报价过期或时间无法核实')))
+        setattr(card, market, choice)
     return card
 
 
@@ -84,10 +141,21 @@ def analyze(board: OddsBoard, events: list[OddsEvent], book: str | None, signals
     stats 非空时写入 cache_hits、cache_misses，供 chat.context 日志使用。"""
     fetched = {key: _fetched(sections.get(key)) for key in ("schedule_rest", "injuries", "season_strength", "team_efficiency")}
     stale = bool((sections.get("injuries") or {}).get("stale"))
-    history_at = tuple(at for at, _ in history or [])
+    clock = sections.get('_clock') or {}
+    now = clock.get('now') or datetime.now(timezone.utc)
+    # 同一时间戳被修订的资料、过期边界和开赛边界都必须使缓存失效。
+    content = {k: v for k, v in sections.items() if k != '_clock'}
+    fingerprint = hashlib.sha256(json.dumps([content, history, signals], ensure_ascii=False, sort_keys=True).encode()).digest()
+    history_at = (fingerprint, clock.get('stale'))
     cards, hits, todo = {}, 0, []
     for event in events:
-        key = cache.card_key(event, book, board.fetched_at, history_at, fetched, stale)
+        tip = parse_time(event.commence_time)
+        cutoff = tuple(_available(v, now, tip) for v in (*fetched.values(), board.fetched_at,
+                       (((sections.get('_raw') or {}).get('season') or {}).get('capture_completed_at'))))
+        expired = not board.fetched_at or now > parse_time(board.fetched_at) + timedelta(seconds=STALE_SECONDS)
+        quotes_valid = tuple(_fresh_quote(m.updated_at, board.fetched_at, now, tip)
+                             for b in event.bookmakers for m in b.markets)
+        key = cache.card_key(event, book, board.fetched_at, history_at + (now >= tip, cutoff, expired, quotes_valid), fetched, stale)
         if (card := cache.get(key)) is not None:
             cards[event.id], hits = card, hits + 1
         else:

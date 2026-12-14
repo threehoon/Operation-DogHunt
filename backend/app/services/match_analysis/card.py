@@ -5,7 +5,7 @@
 
 from dataclasses import asdict, dataclass, field
 
-CARD_VERSION = "match_analysis_v1"
+CARD_VERSION = "match_analysis_v2"
 
 SPREAD, TOTAL = "spread", "total"
 OVER, UNDER = "Over", "Under"
@@ -55,6 +55,17 @@ class Lean:
 
 
 @dataclass
+class Decision(Lean):
+    """观望保持报价，side=Pass，绝不把缺失的预计区间填成零。"""
+    status: str = 'pass'
+    estimate: float | None = None
+    scenarios: list[dict] = field(default_factory=list)
+    sample: int = 0
+    probability: float | None = None
+    distribution: dict = field(default_factory=dict)
+
+
+@dataclass
 class Card:
     event_id: str
     home: str
@@ -69,6 +80,8 @@ class Card:
     missing: list[str] = field(default_factory=list)  # 缺失资料，每项写影响哪个玩法
     sources: dict[str, str | None] = field(default_factory=dict)  # 各项资料的采集时间
     version: str = CARD_VERSION
+    evidence: list[str] = field(default_factory=list)
+    checks: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)

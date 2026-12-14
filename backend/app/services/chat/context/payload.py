@@ -1,6 +1,7 @@
 """拼装交给模型的资料：只读网站同一份盘口快照，不调用外部取数接口，不接受浏览器提供的报价。"""
 
 import json
+from datetime import datetime, timezone
 from time import perf_counter
 
 from app.integrations.llm import ModelError
@@ -11,7 +12,8 @@ from app.services.match_analysis import analyze
 from app.services.odds.injuries import injury_context
 from app.services.odds.schedule import rest_context
 from app.services.odds.season import strength_context
-from app.services.odds.signals import Lines, market_signals
+from app.services.odds.signals import HISTORY_LIMIT, Lines, market_signals
+from app.services.odds.board import parse_time
 from app.services.odds.team_form import form_context
 from app.services.odds.team_stats import efficiency_context
 
@@ -59,10 +61,24 @@ def odds_context(board: OddsBoard, selection: OddsSelection | None, messages: li
 def build_payload(board: OddsBoard, selection: OddsSelection | None, messages: list[ChatMessage] | None = None,
                   history: list[tuple[str, Lines]] | None = None, schedule: dict | None = None,
                   injuries: dict | None = None, season: dict | None = None, team_stats: dict | None = None,
-                  stats: dict | None = None) -> dict:
+                  stats: dict | None = None, *, as_of: datetime | None = None) -> dict:
     """返回完整资料，analysis 按原有结构推给网页和存档。
     stats 非空时写入 analysis_ms、cache_hits、cache_misses。"""
+    as_of = as_of or datetime.now(timezone.utc)
     events = board.events
+    if history is not None:
+        # 当前快照占一个名额。实盘与历史重放经过同一窗口，开赛后快照不能参与变动。
+        cutoff = min(as_of, parse_time(board.fetched_at)) if board.fetched_at else as_of
+        starts = {e.id: parse_time(e.commence_time) for e in events}
+        prior = []
+        for stamp, lines in history:
+            try:
+                at = parse_time(stamp)
+            except (ValueError, AttributeError, TypeError):
+                continue
+            if at < cutoff:
+                prior.append((stamp, {k: v for k, v in lines.items() if k in starts and at < starts[k]}))
+        history = sorted(prior, key=lambda row: parse_time(row[0]))[-(HISTORY_LIMIT-1):]
     focus = None
     found = find_focus(messages, injuries) if not selection and messages else Focus(reason="selected")
     if teams := found.teams:
@@ -94,12 +110,14 @@ def build_payload(board: OddsBoard, selection: OddsSelection | None, messages: l
     sections = {
         "schedule_rest": rest_context(schedule, detailed) if few else None,
         "team_form": form,
-        "injuries": injury_context(injuries, detailed, form=form) if few else None,
+        "injuries": injury_context(injuries, detailed, now=as_of, form=form) if few else None,
         "season_strength": strength_context(season, detailed) if few else None,
-        "team_efficiency": efficiency_context(team_stats, detailed) if few else None,
+        "team_efficiency": efficiency_context(team_stats, detailed, now=as_of) if few else None,
     }
     started = perf_counter()
-    analysis = analyze(board, full, selection.bookmaker_key if selection else None, signals, sections, history, stats) if few else None
+    inputs = {**sections, '_raw': {'schedule': schedule, 'season': season, 'team_stats': team_stats},
+              '_clock': {'now': as_of, 'stale': board.stale}}
+    analysis = analyze(board, full, selection.bookmaker_key if selection else None, signals, inputs, history, stats) if few else None
     if stats is not None:
         stats["analysis_ms"] = round((perf_counter() - started) * 1000, 1)
     if not selection and analysis:

@@ -8,19 +8,49 @@ export function isChatResponse(result: unknown): result is ChatResponse {
     'model' in result && typeof result.model === 'string'
 }
 
-function isLean(value: unknown): boolean {
-  return value === null || (typeof value === 'object' && 'side' in value && typeof value.side === 'string' &&
-    'confidence' in value && typeof value.confidence === 'string' &&
-    'expected' in value && Array.isArray(value.expected) && value.expected.length === 2)
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function strings(value: unknown): boolean {
+  return Array.isArray(value) && value.every(item => typeof item === 'string')
+}
+
+function isLeanV1(value: unknown): boolean {
+  return value === null || (record(value) && typeof value.side === 'string' && typeof value.confidence === 'string' &&
+    Array.isArray(value.expected) && value.expected.length === 2 && value.expected.every(Number.isFinite))
+}
+
+function isLeanV2(value: unknown, market: 'spread' | 'total', sides: string[]): boolean {
+  if (value === null) return true
+  if (!record(value) || value.market !== market || typeof value.confidence_reason !== 'string') return false
+  const { status, side, confidence, expected, scenarios, sample, probability } = value
+  const validSide = status === 'pass'
+    ? side === 'Pass' && confidence === '未评级'
+    : status === 'lean' && typeof side === 'string' && sides.includes(side) && confidence === '低'
+  return validSide && (value.point === null || Number.isFinite(value.point)) &&
+    (value.estimate === null || Number.isFinite(value.estimate)) &&
+    Array.isArray(expected) && (expected.length === 0 || (expected.length === 2 && expected.every(Number.isFinite) && expected[0] <= expected[1])) &&
+    Array.isArray(scenarios) && scenarios.every(s => record(s) && typeof s.label === 'string' && Number.isFinite(s.value)) &&
+    typeof sample === 'number' && Number.isSafeInteger(sample) && sample >= 0 &&
+    (probability === null || (typeof probability === 'number' && probability >= 0 && probability <= 1))
+}
+
+function isCard(card: unknown): card is AnalysisCard {
+  if (!record(card) || typeof card.event_id !== 'string' || typeof card.home !== 'string' ||
+    typeof card.away !== 'string' || !strings(card.missing)) return false
+  if (card.version === 'match_analysis_v2') {
+    if (typeof card.commence_time !== 'string' || !Number.isFinite(Date.parse(card.commence_time))) return false
+    return strings(card.evidence) && isLeanV2(card.spread, 'spread', [card.home, card.away]) &&
+      isLeanV2(card.total, 'total', ['Over', 'Under'])
+  }
+  return (card.version === undefined || card.version === 'match_analysis_v1') &&
+    isLeanV1(card.spread) && isLeanV1(card.total)
 }
 
 /** analysis 事件（或存档里的分析卡）格式不对时整份丢弃，不影响文字回答。 */
 export function analysisCards(data: unknown): AnalysisCard[] | null {
-  if (typeof data !== 'object' || data === null || !('cards' in data) || !Array.isArray(data.cards)) return null
-  const ok = data.cards.every((card: unknown) => typeof card === 'object' && card !== null &&
-    'event_id' in card && typeof card.event_id === 'string' && 'home' in card && typeof card.home === 'string' &&
-    'away' in card && typeof card.away === 'string' && 'spread' in card && isLean(card.spread) && 'total' in card && isLean(card.total))
-  return ok ? data.cards as AnalysisCard[] : null
+  return record(data) && Array.isArray(data.cards) && data.cards.every(isCard) ? data.cards : null
 }
 
 /** 一次工具调用的实时事件；格式不对就丢弃，不影响文字回答。 */

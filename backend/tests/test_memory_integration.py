@@ -47,7 +47,7 @@ from test_memory_store import schema_drift
 
 ENABLED = os.environ.get("DOGHUNT_TEST_INTEGRATION") == "1"
 TEST_DB_NAME = os.environ.get("DOGHUNT_TEST_DB_NAME", "doghunt_test")
-HEAD = "0003"
+HEAD = "0013"
 MEMORY_TABLES = {"memory_parents", "memory_children", "memory_usage", "memory_events", "memory_extractions"}
 
 
@@ -134,8 +134,11 @@ class PostgresIntegrationTests(unittest.TestCase):
                     "SELECT count(*) FROM pg_constraint WHERE conrelid = to_regclass(:table) "
                     "AND confrelid = to_regclass(:source) AND confdeltype = 'c' AND contype = 'f'"
                 ), {"table": table, "source": source}), 1)
-        self.alembic("downgrade", "-1")
+        self.alembic("downgrade", "0002")
         self.assertEqual(self.revision(), "0002")
+        with db_session.session_scope() as session:
+            for table in ("memory_child_vectors", "memory_parent_vectors", "wagers"):
+                self.assertIsNone(session.scalar(text("SELECT to_regclass(:table)"), {"table": table}))
         self.assertEqual(self.memory_tables(), MEMORY_TABLES)
         self.alembic("downgrade", "0001")
         self.assertEqual(self.revision(), "0001")

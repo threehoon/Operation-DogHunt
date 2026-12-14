@@ -89,7 +89,7 @@
         "--env-file",
         "backend/.env",
         "-f",
-        "deploy/compose.dev.yml",
+        "deploy/compose.local.yml",
         "config",
         "--quiet"
       ],
@@ -107,7 +107,7 @@
         "scripts/check_storage.py"
       ],
       "kind": "custom",
-      "origin": ".uma/coding.json: live check of running doghunt-dev containers (make storage-check); needs Docker and running containers",
+      "origin": ".uma/coding.json: live check of running doghunt containers (make storage-check); needs Docker and running containers",
       "coverage": [
         "deploy/**",
         "scripts/check_storage.py",
@@ -167,6 +167,13 @@
         "backend/**",
         "scripts/test_memory_postgres.py"
       ]
+    },
+    {
+      "name": "backend-wagers-pg-isolated",
+      "argv": ["python3", "scripts/test_memory_postgres.py", "--wagers"],
+      "kind": "test",
+      "origin": "Disposable loopback PostgreSQL wager migration, HTTP persistence and concurrency",
+      "coverage": ["backend/**", "scripts/test_memory_postgres.py"]
     },
     {
       "name": "backend-vector-integration",

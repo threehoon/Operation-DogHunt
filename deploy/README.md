@@ -19,7 +19,7 @@
 ## 文件与记忆
 
 - 网页由 Nginx 提供，浏览器的 `/api/` 请求经组内共享的 Unix socket（本机容器间专用的通信文件）送往 FastAPI。只有网页端口绑定 Mac 的回环地址。
-- 后端通过 `postgres:5432` 读写 PostgreSQL 17 的 `doghunt`。卷 `doghunt_pgvector_data` 保存原始记录及父子块向量。迁移由后端启动时的 `alembic upgrade head` 执行。
+- 后端通过 `postgres:5432` 读写 PostgreSQL 17 的 `doghunt`。卷 `doghunt_pgvector_data` 保存 NBA 注单、长期记忆和父子块向量。迁移由后端启动时的 `alembic upgrade head` 执行。
 - 仓库现有 `data/` 挂载至 `/opt/doghunt/data`，盘口、SQLite 台账、聊天归档和模型权重沿用原文件。容器以 CPU 加载 `data/app/memory-benchmark/hf/hub/models--BAAI--bge-m3` 中的 BGE-M3。换机器时同时带上该目录和数据库备份。
 - Docker 组默认打开记忆读取。自动抽取沿用 `DOGHUNT_MEMORY_WRITE` 开关，默认关闭。可在 [存储健康页](http://127.0.0.1:5173/api/v1/health/storage) 查看数据库、向量和嵌入状态。
 - 启动时，后端会用本地模型试读一次记忆。Docker 中每次聊天最多等 3 秒检索记忆，查到就立即回答；超时后聊天继续。可用 `DOGHUNT_MEMORY_TIMEOUT_MS` 调整。

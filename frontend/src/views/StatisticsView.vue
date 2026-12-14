@@ -7,6 +7,12 @@ import RecordFilters from '@/components/records/RecordFilters.vue'
 import ConfidenceCalibration from '@/components/stats/ConfidenceCalibration.vue'
 import ChatUsage from '@/components/stats/ChatUsage.vue'
 import SpreadPilotScore from '@/components/stats/SpreadPilotScore.vue'
+import PersonalStatistics from '@/components/stats/PersonalStatistics.vue'
+import ComparisonPanel from '@/components/stats/comparison/ComparisonPanel.vue'
+import EvaluationPanel from '@/components/stats/evaluation/EvaluationPanel.vue'
+import GameTimeline from '@/components/stats/timeline/GameTimeline.vue'
+import CandidatePanel from '@/components/stats/candidates/CandidatePanel.vue'
+import EvolutionPanel from '@/components/stats/evolution/EvolutionPanel.vue'
 import EquityChart from '@/components/stats/EquityChart.vue'
 import HitRing from '@/components/stats/HitRing.vue'
 import OutcomeBars from '@/components/stats/OutcomeBars.vue'
@@ -21,6 +27,20 @@ const route = useRoute()
 const router = useRouter()
 // 默认只看真实台账；演示数据要显式带上 ?demo=1 才进来，和记录页一致。
 const showingDemo = computed(() => demoEnabled.value && route.query.demo === '1')
+const tabs = [
+  { key: 'overview', label: '综合概览' },
+  { key: 'ai', label: 'AI 战绩' },
+  { key: 'personal', label: '个人战绩' },
+  { key: 'comparison', label: '人机对比' },
+  { key: 'review', label: '比赛复盘' },
+  { key: 'evolution', label: '系统进化' },
+]
+const active = computed(() => tabs.find(tab => tab.key === route.query.tab)?.key ?? 'overview')
+function tabQuery(tab: string) {
+  if (tab === active.value) return { ...route.query, demo: undefined }
+  const { from, to, preset, market } = route.query
+  return { tab, from, to, preset, market: ['ai', 'review', 'evolution'].includes(tab) && market === 'other' ? undefined : market }
+}
 
 async function openDemo() {
   setDemo(true)
@@ -44,7 +64,14 @@ const weeks = computed(() => groupSummaries(records.value, record => {
 
 <template>
   <section class="page statistics-page">
-    <header class="page-head"><div><p class="overline"><b>04</b>三号工位</p><h1 class="page-title">效果统计</h1><p class="page-sub">把每一次判断放回整体，观察表现与波动。</p></div><RouterLink class="btn" :to="showingDemo ? { path: '/records', query: { demo: '1' } } : '/records'">查看试点台账 ↗</RouterLink></header>
+    <header class="page-head">
+      <div><p class="overline"><b>04</b>三号工位</p><h1 class="page-title">效果统计</h1></div>
+      <RouterLink v-if="showingDemo" class="btn" :to="{ path: '/records', query: { ...filters, demo: '1' } }">查看演示记录 ↗</RouterLink>
+      <div v-else class="page-actions">
+        <RouterLink class="btn" to="/records">查看注单</RouterLink>
+        <RouterLink class="btn btn--primary" to="/records?create=1">记一笔</RouterLink>
+      </div>
+    </header>
     <template v-if="showingDemo">
       <p class="demo-entry"><RouterLink class="btn" to="/statistics">回到真实数据</RouterLink><span>下面是演示数据。</span></p>
       <DemoRibbon reason="所有指标由演示记录计算，不能代表真实策略表现。" />
@@ -66,17 +93,51 @@ const weeks = computed(() => groupSummaries(records.value, record => {
       </template>
     </template>
     <template v-else>
-      <h2 class="section-title pilot-title">全场让分试点 · 正式台账</h2>
-      <SpreadPilotScore />
-      <p class="demo-entry"><button type="button" class="btn" @click="openDemo">查看演示数据</button><span>演示数字由固定种子生成，只用来先看界面。</span></p>
+      <nav class="stats-tabs" aria-label="效果统计栏目">
+        <RouterLink v-for="tab in tabs" :key="tab.key" custom :to="{ query: tabQuery(tab.key) }" v-slot="{ href, navigate }">
+          <a :href="href" :aria-current="tab.key === active ? 'page' : undefined" @click="navigate">{{ tab.label }}</a>
+        </RouterLink>
+      </nav>
+      <EvaluationPanel v-if="active === 'ai'" review-enabled />
+      <ComparisonPanel v-else-if="active === 'comparison'" review-enabled />
+      <GameTimeline v-else-if="active === 'review'" />
+      <template v-else-if="active === 'evolution'">
+        <EvolutionPanel />
+        <CandidatePanel />
+      </template>
+      <PersonalStatistics v-else :personal="active === 'personal'" review-enabled />
+      <details v-if="active === 'overview' || active === 'ai'" class="legacy">
+        <summary>专项试点、历史校准与模型用量</summary>
+        <p class="scope-note historical">以下试点与历史校准独立展示，不计入 AI 正式推荐。实验室研究样本另行核验。</p>
+        <div class="section-head">
+          <h2 class="section-title">全场让分试点 · 专项台账</h2>
+          <RouterLink class="btn" to="/records/spread-pilot">查看试点台账 ↗</RouterLink>
+        </div>
+        <SpreadPilotScore />
+        <ConfidenceCalibration />
+        <ChatUsage />
+      </details>
+      <details v-if="active === 'overview'" class="legacy">
+      <summary>独立演示数据</summary>
+      <p class="demo-entry"><button type="button" class="btn" @click="openDemo">查看演示数据</button><span>演示不会写入真实战绩。</span></p>
+      </details>
     </template>
-    <ConfidenceCalibration />
-    <ChatUsage />
   </section>
 </template>
 
 <style scoped>
-.pilot-title { margin-bottom: 12px; }
+.legacy { border-top: 1px solid var(--line); padding-block: 12px; margin-top: 12px; }
+.legacy summary { cursor: pointer; font-size: 14px; color: var(--text-2); padding: 10px 0; }
+.legacy summary:hover { color: var(--cyan); }
+.stats-tabs { display: flex; gap: 24px; overflow-x: auto; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
+.stats-tabs a { display: inline-flex; align-items: center; min-height: 44px; padding: 10px 4px; white-space: nowrap; color: var(--text-2); outline-offset: -2px; }
+@media (max-width: 700px) {
+  .stats-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 6px; }
+  .stats-tabs a { justify-content: center; font-size: 14px; }
+  .stats-tabs [aria-current] { background: var(--cyan-soft); }
+}
+.stats-tabs a:hover, .stats-tabs [aria-current] { color: var(--cyan); }
+.stats-tabs [aria-current] { box-shadow: inset 0 -2px var(--cyan); }
 .scope-note { margin: 0 0 18px; font-size: 12px; line-height: 1.8; color: var(--text-3); }
 .demo-entry { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 0; font-size: 12px; color: var(--text-3); }
 

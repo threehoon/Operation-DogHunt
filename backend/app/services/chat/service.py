@@ -16,8 +16,9 @@ from app.services.chat import agent, gate, session
 from app.services.chat.context.payload import build_payload
 from app.services.chat.prompt import ChatPromptError, static_prompt
 from app.services.memory.recall import RecallResult, recall_memory
-from app.services.odds.board import read_board
-from app.services.odds.injuries import load_injuries
+from app.services.odds.board import STALE_SECONDS, parse_time, read_board
+from app.services.odds.injuries import STALE_HOURS as INJURY_HOURS, load_injuries
+from app.services.odds.team_stats import STALE_HOURS as STATS_HOURS
 from app.services.odds.schedule import load_schedule
 from app.services.odds.season import load_season
 from app.services.odds.signals import load_history
@@ -62,7 +63,51 @@ async def _chat_memory(request: ChatRequest, settings: Settings) -> tuple[str, s
         marker = f'<memory_notes ids="{escape(",".join(ids))}" sha256="{digest}"/>'
     archive = {"memory_ids": ids if block else [], "memory_recall_ms": result.elapsed_ms,
                "memory_degraded": degraded} if settings.memory_mode != "off" else {}
+    if settings.research_publications and settings.research_journal and selection and settings.memory_mode == 'on':
+        from app.services.strategy_lab.experience import contextual_notes
+        try:
+            extra, refs = await asyncio.wait_for(asyncio.to_thread(
+                contextual_notes, settings, selection, request.messages[-1].content,
+                settings.memory_budget_chars - len(block)), timeout=settings.memory_timeout_ms / 1000)
+        except TimeoutError:
+            extra, refs = '', []
+        if refs:
+            block += extra
+            marker += f'<research_notes sha256="{sha256(extra.encode()).hexdigest()}"/>'
+            archive['research_refs'] = refs
     return block, marker, archive
+
+
+def _age_snapshot(payload: dict, now: datetime) -> dict:
+    """重用钉住的数据，但过期或开赛后不得继续展示可用信号。"""
+    cards = dict(payload.get('analysis') or {})
+    if not cards or not payload.get('fetched_at'):
+        return payload
+    expired = (now - parse_time(payload['fetched_at'])).total_seconds() > STALE_SECONDS
+    for key, card in cards.items():
+        if card.get('version') != 'match_analysis_v2':
+            continue
+        started = now >= parse_time(card['commence_time'])
+        stamps = card.get('sources') or {}
+        updated = dict(card)
+        for name, hours, section in [('injuries', INJURY_HOURS, 'injuries'), ('team_stats', STATS_HOURS, 'team_efficiency')]:
+            if stamps.get(name) and now-parse_time(stamps[name]) > timedelta(hours=hours) and payload.get(section):
+                payload = {**payload, section: dict(payload[section], stale=True)}
+        for market in ('spread','total'):
+            lean = card.get(market)
+            if not lean or lean['status'] != 'lean':
+                continue
+            limits = {'injuries': timedelta(hours=INJURY_HOURS), 'team_stats': timedelta(hours=STATS_HOURS),
+                      market+'_quote': timedelta(seconds=STALE_SECONDS)}
+            out_of_date = any(not stamps.get(k) or now-parse_time(stamps[k]) > limit for k, limit in limits.items())
+            if not (started or expired or out_of_date):
+                continue
+            reason = '已开赛，仅作档案' if started else '钉住的报价、伤病或效率已过期，请更新并开始新对话'
+            point = -lean['point'] if market == 'spread' and lean['side'] == card['away'] else lean['point']
+            updated[market] = dict(lean, status='pass', side='Pass', point=point, probability=None,
+                                   confidence='未评级', confidence_reason=reason, basis=[])
+        cards[key] = updated
+    return dict(payload, analysis=cards, stale=expired or payload.get('stale', False))
 
 
 async def _build(request: ChatRequest, settings: Settings | None = None,
@@ -77,7 +122,7 @@ async def _build(request: ChatRequest, settings: Settings | None = None,
     carried = pin is not None
     if pin is not None:
         # 追问轮：数据、时间戳、统计都沿用首轮那份，日志里不能因为没重读就全变成 None。
-        payload = pin.payload
+        payload = _age_snapshot(pin.payload, datetime.now(timezone.utc))
         history_files = pin.sources.get("history_files")
         stamps = {key: pin.sources.get(key) for key in ("schedule", "injuries", "season", "team_stats")}
         stats = dict(pin.stats)
@@ -224,6 +269,16 @@ def _finish(request: ChatRequest, settings: Settings, instructions: str, summary
         jobs.schedule(turn, tuple(summary.get("memory_ids", ())))
 
 
+async def _archive_forecast(request, settings, payload, summary, started_at, outcome, reply=None):
+    if not settings.forecast_archive:
+        return
+    from app.services.forecast.conversation import classify_turn, store_turn
+
+    await store_turn(request_id=applog.current_trace(), payload=payload, summary=summary,
+                     started_at=started_at, ended_at=applog.now_text(), outcome=outcome,
+                     model=reply.model if reply else settings.model_name, reply=reply.reply if reply else '',
+                     kind=classify_turn(request.messages[-1].content, followup=len(request.messages) > 1))
+
 async def chat(request: ChatRequest, settings: Settings, jobs: MemoryJobs | None = None) -> ChatResponse:
     try:
         with gate.gates().hold(gate.key_of(request.session_id)):
@@ -252,12 +307,17 @@ async def _chat_under_lock(request: ChatRequest, settings: Settings, jobs: Memor
     except ModelError as error:
         _finish(request, settings, archive, summary, analysis, started_at, "error", error=str(error),
                 meta={"elapsed_ms": _ms(began)})
+        await _archive_forecast(request, settings, payload, summary, started_at, 'error')
+        raise
+    except asyncio.CancelledError:
+        await _archive_forecast(request, settings, payload, summary, started_at, 'disconnected')
         raise
     meta = {"elapsed_ms": _ms(began), "first_token_ms": None, "rounds": rounds,
             "tool_calls": _uses(uses)}
     answer = _with_meta(result, meta)
     _finish(request, settings, archive, summary, analysis, started_at, "done",
             reply=answer, jobs=jobs, meta=meta)
+    await _archive_forecast(request, settings, payload, summary, started_at, 'done', answer)
     # 只有真正交付了回答才算一轮：失败或断连的那一轮不推进，重试仍是同一轮。
     session.store().answer(request.session_id)
     return answer
@@ -365,5 +425,6 @@ async def prepare_stream(request: ChatRequest, settings: Settings, jobs: MemoryJ
                     session.store().answer(request.session_id)
                 _finish(request, settings, archive, summary, analysis, started_at, outcome, reply=reply,
                         partial="".join(parts), error=error, jobs=jobs, meta=meta)
+                await _archive_forecast(request, settings, payload, summary, started_at, outcome, reply)
 
     return events()

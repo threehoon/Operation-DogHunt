@@ -2,13 +2,19 @@
 
 [返回父块](../../CODEBASE.md)
 
+2026-12-13 增量核对（6ebf937 加工作区）：赛程终场用于补齐整季记录，效率快照提供球队与联盟基准，旧 `projected_total` 是参考值、不是 V2 最终总分。[聊天分析卡](chat.md) 只用本地资料生成数字；已启用 Agent 与检索配置时另按缺口查时效事实。未新增取数地址，未刷新外部数据。
+
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | data-sources |
-| 核对日期 | 2026-11-15（Asia/Shanghai） |
+| 核对日期 | 2026-12-14 增量核对资料采集时间与赛程，其他内容沿用 2026-11-15（Asia/Shanghai） |
 | 核对范围 | `services/odds`（board、schedule、team_form、injuries、season、team_stats、signals）、`integrations`（balldontlie、dunkapi、local_keys、odds）、`routes/odds.py`、相关测试；The Odds API 取数脚本见 [odds.md](odds.md)，本次未核对 |
 | 实现状态 | 已实现：网页更新盘口后在后台依次更新赛程、伤病、球队效率和整季比分；只用免费额度，按 NBA 常规赛整理 |
 | 验证程度 | 本轮运行验证：离线测试通过（test_odds 20 项、test_data_sources 12 项）；真实取数为 2026-11-13 至 11-14 的历史记录，本轮未调用外部 API |
+
+## 2026-12-14 增量核对
+
+[球队效率](../../backend/app/services/odds/team_stats.py)、[伤病](../../backend/app/services/odds/injuries.py)、[赛程](../../backend/app/services/odds/schedule.py)的新快照保存实际完成时刻 `capture_completed_at`。赛程保留延期信息，终场支持加时标记。旧资料缺少完成时间时不能作为新采样已有证据，不用请求开始时间补写。后续新比赛日的[实验采集](../../scripts/lab_real_sampler.py)按窗口读取当时可用的本地资料及较早盘口，保留原 12 月 14 日登记协议。验证使用离线样本和本机快照，未联网更新。
 
 ## 负责什么
 

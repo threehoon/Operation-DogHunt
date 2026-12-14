@@ -125,7 +125,8 @@ def refresh_injuries(events: list[OddsEvent], root: Path | None = None, now: dat
         carry_listing(teams, previous, _stamp(fetched))
         folder = (root or INJURY_ROOT) / (fetched.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid.uuid4().hex[:8])
         folder.mkdir(parents=True, exist_ok=False)
-        record = {"provider": PROVIDER, "fetched_at": _stamp(fetched), "report_date": _text(data.get("date")), "teams": teams}
+        record = {"provider": PROVIDER, "fetched_at": _stamp(fetched), "report_date": _text(data.get("date")),
+                  "capture_completed_at": datetime.now(timezone.utc).isoformat(), "teams": teams}
         with (folder / "injuries.json").open("x", encoding="utf-8") as output:
             json.dump(record, output, ensure_ascii=False, indent=1)
         return f"伤病已保存 {len(teams)} 队 {sum(map(len, teams.values()))} 人（报告日 {record['report_date']}）"

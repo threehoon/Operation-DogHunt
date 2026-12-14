@@ -2,17 +2,54 @@
 
 [返回父块](../../CODEBASE.md)
 
+## 日常预测协议（2026-12-14，日常版已部署，自动采样未开启）
+
+[本机程序采样](../../backend/app/services/forecast/local_day.py)按美东日期执行一次，也可显式指定 `--watch` 每 30 秒读一次已有资料，到该日结束为止。没有安装定时任务，不请求行情或真实模型。[调度](../../backend/app/services/forecast/worker.py)对正在等回答的时点持有 PostgreSQL 独立事务锁，清理跳过占用项，事务结束或断开时释放。支持保留迟到回答，不给迟到回答补分，不把已结束档位改回待办。
+
+[身份核对](../../backend/app/services/forecast/identity.py)只接受原本一致或同美东日、唯一同主客、盘口恰好晚 10 分钟。保留两个原始时间，以较早的赛程限定截止。聊天冲突保留回答和请求号待人工核对，不生成判断。评价的 `decision` 在首次或最终选择后过滤，撤销及不能确认的更新不会复活旧方向。
+
+[赛程登记](../../backend/app/services/forecast/slots.py)与[比分导入](../../backend/app/services/forecast/scoring.py)分别记录最近有效采集时间。内容重复时不增加版本，迟到或同一时刻的冲突不能覆盖新记录。明确待定、延期、取消时撤回原开赛时间，比赛进度与终场状态没有开赛时间时保留原修订及锁定记录。
+
+[五层评价](../../backend/app/services/forecast/evaluation.py)按美东比赛日、协议、引擎、阶段、版本与玩法分组，逐场提供覆盖率分子及分母、估值误差、推荐与观望、Wilson 区间及首次与最终判断的成对证据。[人机对比](../../backend/app/services/forecast/comparison.py)只使用显式关联的成交前判断，分别统计注单笔数和 AI 比赛场次。[逐笔规则确认](../../backend/app/services/forecast/rules.py)按请求号去重，注单修订后旧确认失效。只影响严格比较，不修改实际结算。
+
+[单场复盘](../../backend/app/services/forecast/timeline.py)读取指定比赛修订，按时间排列时点、快照、判断、参考、成交、终场和核对，缺失时间单列。校验来源摘要，判断与场次不符返回 404。只读接口不触发结算。列表按同一赛程修订与玩法的最新复盘分类、状态过滤，纯终场手工复盘可按玩法查到，不推断分析引擎或注单来源。[原因复盘](../../backend/app/services/forecast/notes.py)按赛程版本和玩法重建事实，终场后校验证据摘要和预期版本，追加草稿或人工确认。请求号幂等，旧赛程仅可查看。[跨场候选](../../backend/app/services/forecast/candidates.py)只使用最新已确认复盘。按玩法、分类和假设分组，使用有效引用的评分区分支持、反例和缺失。至少两场有效且有一场方向失误才可提议。提交时重新验证证据，共用实验室审核簿。
+
+[研究对照](../../backend/app/services/forecast/evolution.py)根据 `research_inputs` 白名单逐日审计，完整批次再交实验室独立重放，核对两次摘要。接口不接收路径，审核簿不可用单独提示，研究端失败不阻断个人核对。P0-08 仅跟踪原美东 12 月 14 日授权的四档和 80 credits 预扣上限。超额、缺日志、未终结的试点均排除。[版本演练](../../backend/app/services/strategy_lab/releases.py)按玩法独立使用本机 SQLite。`record` 先锁定并重放，按预期序号追加版本组合、证据摘要、操作者和理由。切换消费批准，回滚仅恢复前一组合。[路由](../../backend/app/api/routes/evolution.py)只读，拒绝传路径。演练不改变正式版本。
+
+[三档计划和快照](../../backend/app/services/forecast/protocol.py)只接收调用方提供的快照，复用实验室赛程和双边报价校验。`daily-v1` 按美东比赛日和 UTC 瞬时计算 240、60、15 分钟截止，60 为正式档，不借用实验室锁定、额度或赛果。时间差按上面的身份规则处理。[时点登记](../../backend/app/services/forecast/slots.py)按比赛修订和版本组登记程序和模型，先冻结共享输入，分别锁定。[双轨留档](../../backend/app/services/forecast/autonomous.py)分开保存程序卡和公开回答，以冻结输入、版本组与完成时刻校验重放。迟到不计分，超时不代填。模型默认关，改期废止旧待办，过窗记缺失。[单次调度](../../backend/app/services/forecast/worker.py)按本地快照执行程序轨，窗口内资料未齐可重试。[模型预算](../../backend/app/services/forecast/budget.py)要求供应商和任务双层授权，以美东自然日和累计次数、费用控制。先提交预扣再派发，同一时点不重发，费用未知保留预扣，超额停用。未设置网页刷新或定时任务。
+
+## 注单核对（2026-12-14，本机已部署）
+
+已保存的全场含加时规则或当次逐笔确认是采用比分建议的前提。尚未导入的本地终场、比分与人工结果矛盾、规则未确认均须先处理，不能混进正常批次。读取赛果用共享锁，写入比分仍独占，同批注单按确定顺序锁定。
+
+[注单路由](../../backend/app/api/routes/wagers.py) 复用本机写入边界；[增量请求与响应](../../backend/app/api/wager_inputs.py) 保留旧请求，另收带时区的成交、实际结算时间和显式金额口径。`POST /api/wagers/reconciliations` 预览不落账，提交按请求键防重、按注单版本整批核对；[核算服务](../../backend/app/services/reconciliation.py) 只计算已声明的美式赔率和风险额/目标额，不推断赛果。差异单逐笔处理；订正、撤销和失效保留历史。旧 `settled_at` 仍只代表状态更新时间。[存储边界](storage.md) 与[接口清单](../api/README.md)。本轮 PostgreSQL 验证含并发、重启、重复提交和失败回滚。
+
+[统计路由](../../backend/app/api/routes/statistics.py) 的 `overview` 和 `samples` 共用[个人战绩服务](../../backend/app/services/personal_statistics.py)。全量最新有效核对按北京实际结算日分组，今日与待办不受趋势筛选影响。ROI 只用明确风险额的有效子集；逐笔明细携带口径、排除原因和查询游标。账本或日期变化后旧版本返回 409。原试点、演示及研究不混入，读取失败不是空账。
+
+## 正式预测与账本（2026-12-14，本机已开启聊天归档）
+
+[比分刷新](../../backend/app/services/forecast/scoring.py)按真实采集完成时间处理，非终场也推进已观察时间，旧资料不能覆盖新状态。有效终场被撤回时追加撤回事件，战绩、对比、建议和复盘共同排除该版本，不回退到更旧的比分。下一份有效终场重新评分。个人现金仍由本人核实。
+
+[判断查询与标记](../../backend/app/api/routes/references.py) 以调用编号或判断编号定位，标记独立幂等。[参考服务](../../backend/app/services/forecast/references.py) 按有效轮次取首次和最终，观望不回退。建单和订正时核对关联场次与玩法。[终场服务](../../backend/app/services/forecast/scoring.py) 只在显式刷新时导入已保存的本机终场，订正追加版本，建议须人工核实全场含加时规则。建议与差额不覆盖个人现金。[资金路由](../../backend/app/api/routes/bankroll.py) 读成交行为和可选账本，写入阈值与转账，不改变个人净额和 ROI。
+
+[隔离 PG 测试](../../backend/tests/test_wagers_postgres.py) 41 项通过，包含流式模型替身、真实判断归档和重启、参考、注单与终场回查，见[存储边界](storage.md)。
+
+## 聊天预测统计（2026-12-13，6ebf937 加工作区）
+
+[calibration.py](../../backend/app/services/calibration.py) 的 `report` 按比赛和玩法保留最新有效赛前回答，过滤失败、赛中和来源越界记录，V1 档位报表与 `v2.markets` 分开。V2 观望不计胜负，单列覆盖率及成对估计 / 共识误差。`tests/test_calibration.py` 离线验证，既有路径不变。V2 报表是接口字段，非旧分档表。
+
 ## 本机运行与存储（2026-12-11）
 
-后端在本机 Docker 组内运行。启动时执行 Alembic 升级，数据库版本 0003。lifespan 核对存储，Docker 打开记忆读取时在接受请求前用 BGE-M3 试运行一次只读检索。Docker 聊天的检索上限默认 3 秒。对外接口沿用 /api/v1，存储健康结果用 vector.provider 标识当前实现。 [本机存储与验证](storage.md)
+后端在本机 Docker 组内运行。启动时执行 Alembic 升级，迁移 `0003` 管理 pgvector，`0004` 建立 PostgreSQL 注单表。lifespan 核对存储，Docker 打开记忆读取时在接受请求前用 BGE-M3 试运行一次只读检索。Docker 聊天的检索上限默认 3 秒。常规接口在 `/api/v1`，手动注单单列 `/api/wagers`。 [本机存储与验证](storage.md)
 
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | backend |
-| 核对日期 | 2026-12-11 增量核对 Docker 与长期记忆，基准 `c5bba25` 加本轮改动。此前  2026-12-05 仅复核试点路由（`bebf959` 加本轮未提交改动）；模型管理和三种模型协议沿用 2026-12-01 核对。其他范围沿用历史记录。 |
-| 核对范围 | 应用骨架（`main.py`、`core/config.py`、`api/router.py`）、健康检查和模型状态路由、`schemas/`、`integrations/llm.py`、预留目录、`pyproject.toml`、`.env.example`、`Makefile`；聊天、数据源、功能块、日志各自见下级子块；本机 `backend/.env` 的实际值未核对 |
-| 实现状态 | 应用、模型、聊天、盘口和日志均有入口。迁移 0003 建立向量表，后台维护支持写入、重建和删除派生向量。 |
-| 验证程度 | 2026-11-17 本轮运行验证（P4 复核修复后，实现方运行的 `coding_check`）：302 项离线测试通过（10 项集成默认跳过），真实 Postgres 集成 6 项、真实 Milvus 集成 4 项通过；真实模型和真实外部 API 只有历史记录，本轮未调用 |
+| 核对日期 | 2026-12-14 增量核对注单核对链路，2026-12-12 增量核对本机注单，基准 `6ebf937` 加本轮工作区改动。Docker 与长期记忆沿用 2026-12-11 核对，试点路由沿用 2026-12-05 核对，模型管理和三种模型协议沿用 2026-12-01 核对。 |
+| 核对范围 | 应用骨架（`main.py`、`core/config.py`、`api/router.py`）、健康检查、模型状态、手动注单路由、模型、校验、仓储与迁移；其他模块见下级子块。本机 `backend/.env` 的实际值未核对。 |
+| 实现状态 | 应用、模型、聊天、盘口、注单和日志均有入口。迁移 `0003` 建立向量表，`0004` 建立注单表。 |
+| 个人核对（工作区） | [0005](../../backend/migrations/versions/0005_wager_reconciliation.py) 增可空字段与历史表；[输入](../../backend/app/api/wager_inputs.py)沿用原建单哈希语义。[核对](../../backend/app/services/reconciliation.py) 在 `/api/wagers/reconciliations` 预览或原子提交，按 ID 加锁，保留原回执、历史、当前版本；空净额可只核对赛果，旧金额不猜含义。状态时间与实际结算时间不同。隔离 PG 14 项通过（含失败回滚、订正和撤销、重启、迁移往返）；未动日常库。 |
+| 2026-12-12 验证程度 | 本轮真实隔离 PostgreSQL 后端集成测试 7 项通过。验证了迁移 `0004` 的升级与回退、同键重试、并发订正和结算、重启读回及事务回滚。环境未安装 pgvector，测试从真实 `0002` 结构标记 `0003` 后执行 `0004`。 |
 
 ## 负责什么
 
@@ -21,12 +58,13 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 - 长期记忆列表、详情和管理动作（编辑、确认、停用、忘记、恢复）；聊天召回与异步抽取各自默认关闭。写入、维护与重建见[存储子块](storage.md)；
 - 经中转站调用模型的聊天；
 - 盘口快照读取和手动更新，以及更新后在后台补取赛程、伤病、实力和效率；
+- `/api/wagers` 记录手工录入的 NBA 注单，支持赛程/盘口选场、创建、列表和详情读取、订正、手动结算。`GET /api/wagers/games` 同时给出 `board`：最新盘口快照（`data/odds/<run>/snapshot.json`）里的全部 NBA 比赛，跨比赛日列出，带 `fetched_at` 与 `stale`（超过 15 分钟），新快照解析失败时不回退旧快照；`game_ref` 可用 `bdl:`（已存赛程）或 `odds:`（盘口事件），日期与对阵由快照推导。已保存的日期与对阵独立于后续快照，写入使用 PostgreSQL。创建使用请求标识防重复，且 `odds:` 引用在保存时再查一次快照新鲜度：超过 15 分钟抛 409 `odds_stale`，快照里找不到比赛抛 409 `game_stale`，`bdl:` 与手填照旧写入。修改使用版本校验拒绝过期提交。
 - `GET /api/v1/predictions/spread-pilot` 读取本机 SQLite 的 [全场让分台账](spread-pilot.md)，按清单合格样本汇总；`include_score_status=true` 加入未结算场次的比分就绪状态。候选与锁定共用本地赛前快照选择；浏览器锁定提交两份来源指纹，若已变化则拒绝写入。路径、平台由 `Settings.spread_pilot_ledger_path`、`spread_pilot_book` 配置。
 - `GET /api/v1/predictions/calibration` 按把握档位（高/中/低 × 让分、总分）给出样本、胜负走、命中率与平均误差：读 `data/traces/*.json` 的分析卡与 `data/season/*/season.json` 的最终比分，只读、不改台账，响应带 `Cache-Control: no-store`（成功与 503 都带），读取失败 503；`counts.settled` 是样本条数、`counts.games` 是场次。实现见 [services/calibration.py](../../backend/app/services/calibration.py)。
 - `GET /api/v1/chat/usage` 返回聊天用量面板数据：读 `data/traces/*.json` 里最近 50 次完成的回答，算平均与最慢耗时、首字延迟、输入输出 token、各工具调用次数；配置了 `chat_price_*_per_million` 时折算成本（任一侧配价即按各自单价算、没配的那侧按 0；两侧都没配才是 `null`），窗口按最近 50 次已完成的回答计，断连记录不占名额，响应带 `Cache-Control: no-store`，读取失败 503。实现见 [services/chat/usage.py](../../backend/app/services/chat/usage.py)。
 - 调用日志查询。
 
-所有接口都挂在 `/api/v1` 下，接口说明在 `/api/docs`。聊天除了 `web_fact`（受限联网，只查伤病/首发/交易/赛程四类、按域名分 A/B/C 级）以外只读网站已保存的数据。本块只写应用骨架、配置和模型连接，其余内容拆到下级子块：
+常规接口挂在 `/api/v1` 下，注单接口挂在 `/api/wagers` 下，接口说明在 `/api/docs`。聊天除了 `web_fact`（受限联网，只查伤病/首发/交易/赛程四类、按域名分 A/B/C 级）以外只读网站已保存的数据。应用骨架、配置和模型连接见本块，其余内容见下级子块：
 
 | 子块 | 内容 |
 | --- | --- |
@@ -44,6 +82,7 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 | [main.py](../../backend/app/main.py) | `create_app`、`lifespan`、`_register_known_secrets`、`_startup_database_check`、`app` | 创建应用，挂中间件和路由；启动时登记密钥（含数据库密码、Milvus token）、打开日志文件、各做一次最多 1 秒的连库检查和 Milvus 检查（`_startup_milvus_check`，见 [storage](storage.md)）；退出时释放连接池并关闭向量库连接 |
 | [config.py](../../backend/app/core/config.py) | `Settings`、`get_settings`、`model_configured`、`database_url` | 读取基础配置、模型配置、数据库配置和 Milvus 配置（`db_*`、`milvus_*`、`vectorstore_provider`、`embedding_dim` 见 [storage](storage.md)） |
 | [router.py](../../backend/app/api/router.py) | `api_router` | 注册 health、odds、chat、logs、memory 与 model settings 路由 |
+| [routes/wagers.py](../../backend/app/api/routes/wagers.py) / [services/wagers.py](../../backend/app/services/wagers.py) / [services/wager_games.py](../../backend/app/services/wager_games.py) | `/api/wagers`、`/api/wagers/games`、`/api/wagers/{id}`、`/api/wagers/{id}/settlement` | 注单读取、创建、订正和结算，以及本机赛程与盘口选场（`board`）；`board_options` 与 `resolve_reference` 同时认 `bdl:` 和 `odds:` 引用。`create_app` 单独注册，PostgreSQL 结构见 [storage](storage.md) |
 | [健康路由](../../backend/app/api/routes/health.py) | storage_health | 读取 database、vector 和 embedding 状态，旧 provider 保留 milvus 兼容字段。 |
 | [routes/chat.py](../../backend/app/api/routes/chat.py) | `GET /model`、`ModelStatus` | 返回是否已配置、模型名和超时秒数，不请求中转站；聊天路由见 [chat.md](chat.md) |
 | [schemas/chat.py](../../backend/app/schemas/chat.py) | `ChatMessage`、`OddsSelection`、`ChatRequest`、`ChatResponse` | 聊天请求和回复的字段限制 |
@@ -61,7 +100,7 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 
 ## 输入、输出和依赖
 
-- 启动：`create_app` 先配置控制台日志，再创建 FastAPI（文档 `/api/docs`，接口格式 `/api/openapi.json`）。随后挂上 `TraceMiddleware`（见 [调用日志](logs.md)），并以 `/api/v1` 注册路由。
+- 启动：`create_app` 先配置控制台日志，再创建 FastAPI（文档 `/api/docs`，接口格式 `/api/openapi.json`）。随后挂上 `TraceMiddleware`（见 [调用日志](logs.md)），并分别以 `/api/v1`、`/api/wagers` 注册路由。
 - `lifespan` 启动时：
   - 登记需要脱敏的已知密钥：模型 Key、附加请求头的值，以及用 `local_keys.read_key` 读到的 BALLDONTLIE、DunkAPI、The Odds API 三个 Key；
   - 打开按天日志文件。
@@ -132,6 +171,8 @@ FastAPI 是提供后端接口的 Python 框架。后端提供：
 
 | 日期 | 方式或命令 | 实际结果与边界 |
 | --- | --- | --- |
+| 2026-12-12 | 注单盘口选场：`coding_check` 的 `backend-offline-tests`、`backend-wagers-pg-isolated`；并用临时 PostgreSQL + `uvicorn :8016` 实测 `/api/wagers/games` 与 `POST /api/wagers` | 离线 `Ran 578 tests / OK (skipped=19)`；`backend-wagers-pg-isolated` 7 项通过（含 0004 升回滚与真实 `odds:`/`bdl:` 引用）。真实快照下 `board.status=available`、`stale=true`，`odds:` 引用创建 201 并把比赛日推导为 `2026-12-11`、`time_source=odds`。宿主无 pgvector，`backend-pg-isolated`、`storage-check`、`backend-db-integration` 因环境（无 vector 扩展、Docker 未运行、uv 缓存被沙箱拒）未通过，与本改动无关 |
+| 2026-12-12 | 盘口快照过期硬拦：`coding_check` 的 `backend-offline-tests`、`backend-wagers-pg-isolated`；`test_wagers.py` 单跑 | 离线 `Ran 581 tests / OK (skipped=19)`；`backend-wagers-pg-isolated` 7 项通过。`test_wagers.py` 17 项通过，其中新增 3 项覆盖 `odds_stale` 的 15 分钟阈值两侧、`odds:` 过期拒绝（409 `odds_stale`）与新鲜时照常解析。未跑端到端 HTTP：`POST /api/wagers` 的 `odds_stale` 分支只经服务层单测，路由用通用 `WagerError` 映射（[routes/wagers.py](../../backend/app/api/routes/wagers.py)），真实浏览器里未触发过 |
 | 2026-11-17 | `cd backend && uv run --locked python -m unittest discover -s tests`（`coding_check` 的 `backend-offline-tests`）；集成测试见 [storage](storage.md) | 本轮运行：`Ran 302 tests / OK (skipped=10)`（新增 `test_memory_store` 29、`test_memory_api` 9、`test_vectorstore` 50 项；10 项集成默认跳过） |
 | 2026-11-16 | `cd backend && uv run --locked python -m unittest discover -s tests`；集成测试见 [storage](storage.md) | 历史：`Ran 208 tests / OK (skipped=4)`（新增 `test_db` 27 项，4 项集成默认跳过）；所有测试文件第一行导入 `_isolation`，不连真实库 |
 | 2026-11-15 | `cd backend && uv run --locked python -m unittest discover -s tests` | 历史：`Ran 172 tests / OK`（blocks 41、chat 41、data_sources 12、logs 18、match_analysis 40、odds 20）；全部离线，不调真实模型或外部 API |

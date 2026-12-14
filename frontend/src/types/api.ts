@@ -31,19 +31,36 @@ export interface AnalysisLean {
   expected: [number, number]
 }
 
-export interface AnalysisCard {
+/** 让分估值、情景与区间一律按主队净胜分；盘口点仍按所选球队，观望时按主队。 */
+export type AnalysisLeanV2 = Omit<AnalysisLean, 'side' | 'confidence' | 'expected'> & {
+  estimate: number | null
+  scenarios: { label: string; value: number }[]
+  /** 历史滚动预测误差样本数；方向概率由残差估算，不是校准胜率。 */
+  sample: number
+  probability: number | null
+  expected: [] | [number, number]
+} & (
+  | { status: 'pass'; side: 'Pass'; confidence: '未评级' }
+  | { status: 'lean'; side: string; confidence: '低' }
+)
+
+interface CardBase {
   event_id: string
   home: string
   away: string
   commence_time: string
   book: string | null
-  spread: AnalysisLean | null
-  total: AnalysisLean | null
   missing: string[]
-  version: string
 }
 
+export type AnalysisCard = CardBase & (
+  | { version?: 'match_analysis_v1'; spread: AnalysisLean | null; total: AnalysisLean | null }
+  | { version: 'match_analysis_v2'; evidence: string[]; spread: AnalysisLeanV2 | null; total: AnalysisLeanV2 | null }
+)
+
 export interface ChatResponse {
+  /** 仅在完整接收 SSE 后附加，来自响应头。 */
+  requestId?: string | null
   reply: string
   model: string
   usage?: { input_tokens: number; output_tokens: number } | null

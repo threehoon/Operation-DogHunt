@@ -37,5 +37,5 @@ export async function streamChat(messages: ChatMessage[], timeoutSeconds: number
   })
   if (failure) throw new TraceError(failure, trace)
   if (!final) throw new TraceError('与后端的连接提前结束，没有收到完整回答，请手动重试。', trace)
-  return final
+  return { ...(final as ChatResponse), requestId: trace }
 }
