@@ -15,6 +15,7 @@ export interface ToolRun {
 export interface Turn extends ChatMessage {
   /** 助手回答附带的信息：用的模型、等了多久、token 用量、工具调用（后端返回时才有）。 */
   meta?: {
+    requestId?: string | null
     model: string
     seconds: number
     usage: { input_tokens: number; output_tokens: number } | null

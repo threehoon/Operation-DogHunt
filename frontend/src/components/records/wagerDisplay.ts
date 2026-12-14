@@ -1,0 +1,99 @@
+import { dateTime } from '@/components/odds/format'
+import { wagerFields } from '@/types/wagers'
+import type { BetRecord, WagerField, WagerFilter, WagerGame, WagerStatus } from '@/types/wagers'
+
+export const statusLabel: Record<WagerStatus, string> = { pending: '待结算', win: '赢', loss: '输', push: '走盘', void: '作废' }
+export const statusTone: Partial<Record<WagerStatus, string>> = { pending: 'tag--warn', win: 'tag--ok', loss: 'tag--bad' }
+export const fieldLabel: Record<WagerField, string> = {
+  market: '玩法', selection: '下注内容', line: '盘口', odds: '成交赔率', stake: '金额', currency: '币种', notes: '备注',
+  amount_basis: '金额含义', odds_format: '赔率格式', placed_at: '成交时间（北京）', market_type: '规范玩法',
+  side: '方向', decision_source: '决策来源', prediction_id: '参考判断 ID',
+}
+export const fieldChoices = {
+  amount_basis: { risk: '实际风险额', to_win: '目标净盈利' }, odds_format: { american: '美式', decimal: '十进制' },
+  market_type: { spread: '让分', total: '大小分' }, side: { home: '主队', away: '客队', over: '大分', under: '小分' },
+  decision_source: { personal: '个人', ai: 'AI', joint: '人机共同', external: '外部' },
+}
+export const checkFilters = { '': '全部核对状态', unchecked: '待核对（已结算）', unconfirmed: '未核对（含待结算）', confirmed: '已核对' }
+
+// datetime-local 不带时区，输入和显示均固定为北京时间，绝不使用浏览器的本地偏移。
+export function beijingInput(value: string | null) {
+  if (!value) return ''
+  const local = new Date(Date.parse(value) + 8 * 3600_000).toISOString().slice(0, 23)
+  return local.endsWith(':00.000') ? local.slice(0, 16) : local.replace(/\.000$/, '')
+}
+export const cashTime = (value: string | null) => value ? beijingInput(value).replace('T', ' ') : '—'
+export function fieldDisplay(field: WagerField, value: string | null) {
+  if (field === 'placed_at') return cashTime(value)
+  if (!value) return '—'
+  const options: Record<string, string> | undefined = fieldChoices[field as keyof typeof fieldChoices]
+  return options?.[value] ?? value
+}
+export const fieldLimit = { market: 80, selection: 160, notes: 2000 } as const
+
+const easternDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' })
+export function easternToday(): string {
+  const parts = easternDate.formatToParts(new Date())
+  return ['year', 'month', 'day'].map(key => parts.find(part => part.type === key)?.value).join('-')
+}
+
+export const wagerMatch = (game: WagerGame) => `${game.away_team} vs ${game.home_team}`
+export const matchupTime = (game: WagerGame) => game.commence_time ? `${dateTime(game.commence_time)}（北京时间）` : '开赛时间未记录'
+export const wagerAmount = (row: BetRecord) => [row.stake ?? '—', row.currency].filter(Boolean).join(' ')
+export const detailLabel = (row: BetRecord) => `详情 ${wagerMatch(row.game)}（注单 ${row.id}）`
+export const filterLabel = (scope: WagerFilter) => `${scope.game_date ? `${scope.game_date}（美东）` : '全部日期'} · ${scope.status ? statusLabel[scope.status] : '全部状态'} · ${checkFilters[scope.check]}`
+
+export type TradeDraft = Record<WagerField, string>
+export type InputError = Partial<Record<WagerField | 'game_date' | 'game_ref' | 'away_team' | 'home_team', string>>
+
+export function tradeDraft(row?: BetRecord): TradeDraft {
+  return {
+    market: row?.market ?? '', selection: row?.selection ?? '', line: row?.line ?? '', odds: row?.odds ?? '',
+    stake: row?.stake ?? '', currency: row ? row.currency ?? '' : 'CNY', notes: row?.notes ?? '',
+    placed_at: beijingInput(row?.placed_at ?? null), odds_format: row ? row.odds_format ?? '' : 'american',
+    amount_basis: row?.amount_basis ?? '', market_type: row?.market_type ?? '', side: row?.side ?? '',
+    decision_source: row?.decision_source ?? '', prediction_id: row?.prediction_id ?? '',
+  }
+}
+
+export function validateTrade(draft: TradeDraft): InputError {
+  const errors: InputError = {}
+  for (const field of wagerFields) {
+    const value = draft[field].trim()
+    if (!value) continue
+    if (field === 'market' || field === 'selection' || field === 'notes') {
+      if ([...value].length > fieldLimit[field]) errors[field] = `最多填写 ${fieldLimit[field]} 个字符。`
+    } else if (field === 'currency') {
+      if (!/^[A-Z]{3}$/.test(value)) errors.currency = '请输入三个大写英文字母。'
+    } else if (field === 'prediction_id') {
+      if (!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value)) errors.prediction_id = '请输入完整的判断 UUID。'
+    } else if (field === 'placed_at') {
+      if (!Number.isFinite(Date.parse(`${value}+08:00`))) errors.placed_at = '请填写有效的北京时间。'
+    } else if (field in fieldChoices) {
+      if (field === 'side' && draft.market_type && (draft.market_type === 'spread') !== ['home', 'away'].includes(value)) errors.side = '方向与规范玩法不匹配。'
+    } else if (!/^[+-]?\d{1,12}(?:\.\d{1,6})?$/.test(value)) {
+      errors[field] = '请输入普通小数，整数最多 12 位，小数最多 6 位。'
+    } else if (field === 'odds' && Number(value) === 0) {
+      errors.odds = '成交赔率不能为零。'
+    } else if (field === 'stake' && (!/^\d/.test(value) || Number(value) <= 0)) {
+      errors.stake = '请输入不带符号且大于零的金额。'
+    }
+  }
+  return errors
+}
+
+export function fieldValue(field: WagerField, value: string): string | null {
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (field === 'placed_at') return `${trimmed}+08:00`
+  if (field === 'line' || field === 'odds' || field === 'stake') {
+    // 只做字符串归一，避免浮点数丢掉成交值的有效位。
+    const sign = trimmed.startsWith('-') ? '-' : ''
+    const [integer, fraction] = trimmed.replace(/^[+-]/, '').split('.')
+    const whole = integer.replace(/^0+(?=\d)/, '')
+    const decimals = fraction?.replace(/0+$/, '') ?? ''
+    if (whole === '0' && !decimals) return '0'
+    return sign + whole + (decimals ? `.${decimals}` : '')
+  }
+  return trimmed
+}

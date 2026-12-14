@@ -171,7 +171,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post("/api/v1/chat", json={"messages": history})
         self.assertEqual(response.status_code, 200)
         self.assertEqual([m.model_dump() for m in call.call_args.args[1]], history)
-        self.assertIn("没有联网", call.call_args.args[2])
+        self.assertIn("没有工具结果不声称联网", call.call_args.args[2])
         self.assertIn("北京时间", call.call_args.args[2])
 
     async def test_plain_answer_reports_its_own_elapsed_time(self):
@@ -207,7 +207,10 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(context["stale"], self.read_board.return_value.stale)
             # 未选场时只留分析卡倾向用到的平台；各家的线仍汇总在 market_signals 里
             card = context["analysis"][context["events"][0]["id"]]
-            kept = {card["spread"]["book"], card["total"]["book"]}
+            # 此样例 Over 与 Under 并非同一条线，不能拼成双边可比报价。
+            self.assertIsNone(card["total"])
+            self.assertIn("总分报价", card["missing"])
+            kept = {card["spread"]["book"]}
             self.assertEqual({b["key"] for b in context["events"][0]["bookmakers"]}, kept)
             self.assertTrue(kept <= {"a", "b"})
             self.assertEqual(context["market_signals"][context["events"][0]["id"]]["books"], 2)
@@ -358,7 +361,9 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         # 分析卡在文字之前发出，只含问到的那场
         self.assertEqual(events[0][0], "analysis")
         self.assertEqual([card["away"] for card in events[0][1]["cards"]], ["Boston Celtics"])
-        self.assertIn(events[0][1]["cards"][0]["spread"]["confidence"], ("高", "中", "低"))
+        card = events[0][1]["cards"][0]
+        self.assertEqual(card["version"], "match_analysis_v2")
+        self.assertEqual((card["spread"]["status"], card["spread"]["confidence"]), ("pass", "未评级"))
         self.assertEqual([name for name, _ in events if name != "analysis"], ["delta", "delta", "done"])
         self.assertEqual([data for name, data in events if name == "delta"], [{"text": "分"}, {"text": "析"}])
         done = events[-1][1]
@@ -688,19 +693,20 @@ class ChatPromptTests(unittest.TestCase):
 
     def test_active_prompt_delegates_routine_predictions_to_the_server_card(self):
         built = chat_prompt.build()
-        self.assertIn("常规预测以服务端分析卡为准", built.text)
-        self.assertIn("用户提供，未核验", built.text)
-        self.assertIn("保留原卡", built.text)
+        self.assertIn("side=Pass 必须观望", built.text)
+        self.assertIn("不得把观望升级", built.text)
+        self.assertIn("不能改写原卡", built.text)
+        self.assertIn("情景是假设", built.text)
         self.assertNotIn("休息差、伤病等写成", built.text)
         self.assertNotIn("预计范围以共识线为基准向倾向一侧调整 0 到 3 分", built.text)
         self.assertLess(len(built.text), 7500)
 
     def test_active_prompt_distinguishes_factor_units_by_market(self):
         prompt = chat_prompt.build().text
-        self.assertIn("strength 的 ours 和 market_value 是主队净胜分", prompt)
-        self.assertIn("让分的 movement 和 price 使用主队视角的让分点", prompt)
-        self.assertIn("大小分的 movement 和 price 使用全场总分线", prompt)
-        self.assertIn("主队 -7 表示主队让 7 分", prompt)
+        self.assertIn("spread.estimate 是主队净胜分", prompt)
+        self.assertIn("主队 +2.5 对应净胜门槛 −2.5", prompt)
+        self.assertIn("total.point 为实际总分线", prompt)
+        self.assertIn("报价差或移动不能当作得分证据", prompt)
         self.assertNotIn("让分因素中的 ours 和 market_value 是主队净胜分", prompt)
 
     def test_assembly_order_and_stable_hash(self):
@@ -738,8 +744,8 @@ class ChatPromptTests(unittest.TestCase):
         self.assertEqual(chat_prompt.build(self.dir).versions[3], new)
 
     def test_header_order_and_deleted_old_version(self):
-        path = self.path("chat_role_v1")
-        self.write(path.stem, path.read_text(encoding="utf-8").replace("# chat_role_v1", "# chat_role_v2", 1))
+        path = self.path(self.active()[0])
+        self.write(path.stem, path.read_text(encoding="utf-8").replace(f"# {path.stem}", "# chat_role_v999", 1))
         self.assertTrue(any("第一行" in p for p in chat_prompt.check(self.dir)))
         with self.assertRaises(chat_prompt.ChatPromptError):
             chat_prompt.build(self.dir)
@@ -798,7 +804,7 @@ class EvalSnapshotTests(unittest.TestCase):
         self.assertIsNotNone(injuries)
         now = datetime.fromisoformat(snap["_eval"]["now"].replace("Z", "+00:00"))
         # 盘口与伤病共用固定快照时钟，避免样例在真实时间超过 12 小时后无故失败。
-        with patch("app.services.odds.injuries.datetime", wraps=datetime) as clock:
+        with patch("app.services.chat.context.payload.datetime", wraps=datetime) as clock:
             clock.now.return_value = now
             board = build_board(snap, now)
             selection = OddsSelection(**snap["_eval"]["selection"])

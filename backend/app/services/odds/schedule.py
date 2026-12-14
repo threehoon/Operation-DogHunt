@@ -5,6 +5,7 @@
 
 import json
 import logging
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -47,7 +48,7 @@ def _team(raw: object) -> str | None:
 
 
 def _final_scores(raw: dict) -> tuple[int, int] | None:
-    finished = raw.get("status_state") == "final" if "status_state" in raw else raw.get("status") == "Final"
+    finished = raw.get("status_state") == "final" if "status_state" in raw else bool(re.fullmatch(r'Final(?:/\d*OT)?', str(raw.get('status')), re.I))
     home, away = raw.get("home_team_score"), raw.get("visitor_team_score")
     if finished and type(home) is int and type(away) is int and home + away > 0:
         return home, away
@@ -92,11 +93,15 @@ def refresh_schedule(events: list[OddsEvent], root: Path | None = None, today: d
             return f"未配置 {balldontlie.KEY_NAME}，跳过赛程"
         today = today or datetime.now(EASTERN).date()
         dates = needed_dates(events, today)
-        games = normalize_games(balldontlie.fetch_games(key, dates))
+        raw = balldontlie.fetch_games(key, dates)
+        games = normalize_games(raw)
+        postponed = [dict(g, postponed=True) for g in normalize_games(
+            [dict(r, postponed=False) for r in raw if isinstance(r, dict) and r.get('postponed')])]
         fetched = datetime.now(timezone.utc)
         folder = (root or SCHEDULE_ROOT) / (fetched.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8])
         folder.mkdir(parents=True, exist_ok=False)
         record = {"provider": "BALLDONTLIE", "fetched_at": fetched.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                  "capture_completed_at": fetched.isoformat(), "postponements": postponed,
                   "dates": dates, "form_from": (today - timedelta(days=FORM_DAYS)).isoformat(), "games": games}
         with (folder / "schedule.json").open("x", encoding="utf-8") as output:
             json.dump(record, output, ensure_ascii=False, indent=2)

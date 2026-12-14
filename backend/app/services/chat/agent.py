@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncGenerator
+from datetime import datetime, timezone
 from contextlib import aclosing
 from dataclasses import dataclass
 from time import monotonic
@@ -17,6 +18,8 @@ from app.core.config import Settings
 from app.integrations.llm import ChatResponse, ModelError, ModelTurn, TextDelta, ToolCall, request_json, request_model, stream_model
 from app.schemas.chat import ChatMessage
 from app.services.chat import tools
+from app.services.odds.board import parse_time
+from app.services.odds.schedule import us_date
 from app.services.chat.prompt import ChatPrompt, ChatPromptError, agent_prompt
 
 logger = logging.getLogger(__name__)
@@ -146,6 +149,31 @@ def prompt(instructions: str, results: list[dict], settings: Settings) -> str:
     return f"{text}\n\n{transcript}" if transcript else text
 
 
+def _offline(messages: list[ChatMessage]) -> bool:
+    return any(word in message.content for message in messages if message.role == 'user'
+               for word in ('不要联网','不联网','别联网','仅本地','离线','不要搜索','禁止联网','不要上网','不要查网'))
+
+
+def _preflight(settings: Settings, messages: list[ChatMessage], payload: dict) -> ToolCall | None:
+    """仅在有联网配置、单场预测且确实缺资料时补查首项，不外发聊天、盘口或用户身份。"""
+    if not settings.web_search_provider or not settings.web_search_api_key.get_secret_value() or not messages:
+        return None
+    question = messages[-1].content
+    if not any(word in question for word in ('分析','预测','怎么看','大小分','让分','大分','小分','推荐')):
+        return None
+    if _offline(messages):
+        return None
+    key = (payload.get('selection') or {}).get('event_id')
+    card = (payload.get('analysis') or {}).get(key) or {}
+    checks = card.get('checks') or []
+    if not checks or parse_time(card['commence_time']) <= datetime.now(timezone.utc):
+        return None
+    kind = checks[0]
+    subject = {'injuries':'injury report', 'lineups':'confirmed starting lineup', 'schedule':'schedule venue'}[kind]
+    query = f"NBA {card['away']} {card['home']} {us_date(card['commence_time'])} {subject}"
+    return ToolCall(id='preflight', name=tools.WEB_TOOL, arguments=json.dumps({'kind':kind, 'query':query}))
+
+
 async def _plan_stream(settings: Settings, messages: list[ChatMessage], instructions: str,
                        payload: dict) -> AsyncGenerator[ToolStarted | ToolFinished | Plan, None]:
     """决策轮的流式版本：每个工具先报开始、再报结束，最后交出一份 Plan。
@@ -156,6 +184,16 @@ async def _plan_stream(settings: Settings, messages: list[ChatMessage], instruct
     uses: list[tuple[str, bool, int]] = []
     rounds = 0
     web_used = 0
+    if preflight := _preflight(settings, messages, payload):
+        yield ToolStarted(preflight.name, 1)
+        began = monotonic()
+        result = await _execute(preflight, settings, payload, allow_web=True)
+        web_used = 1
+        results.append(result)
+        spent = int((monotonic()-began)*1000)
+        ok = bool(result.get('ok', True))
+        uses.append((preflight.name, ok, spent))
+        yield ToolFinished(preflight.name, 1, ok, spent, _reason(result))
     # 至少留一轮给回答：决策轮最多 max_rounds - 1 次。
     for _ in range(max(1, settings.chat_agent_max_rounds - 1)):
         if len(results) >= settings.chat_agent_max_tool_calls:
@@ -178,7 +216,10 @@ async def _plan_stream(settings: Settings, messages: list[ChatMessage], instruct
             allow_web = call.name == tools.WEB_TOOL and web_used < settings.chat_agent_max_web_calls
             if allow_web:
                 web_used += 1
-            result = await _execute(call, settings, payload, allow_web=allow_web)
+            if call.name == tools.WEB_TOOL and _offline(messages):
+                result = {'call_id': call.id, 'call': call.name, 'ok': False, 'error': '对话要求仅本地分析，已禁止联网'}
+            else:
+                result = await _execute(call, settings, payload, allow_web=allow_web)
             results.append(result)
             spent = int((monotonic() - began) * 1000)
             uses.append((call.name, bool(result.get("ok", True)), spent))

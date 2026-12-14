@@ -2,6 +2,7 @@
 // 聊天记录里的一条发言：用户的问题靠右，助手的回答按 Markdown 排版（上方先放服务端的分析卡）并附带模型、耗时和用量；两边都能一键复制。
 import { computed, h, ref, type FunctionalComponent } from 'vue'
 import AnalysisCards from './AnalysisCards.vue'
+import PredictionLink from '@/components/records/PredictionLink.vue'
 import ToolTrace from './ToolTrace.vue'
 import { blocks } from './markdown'
 import { SELECTION_MARK, type ToolRun, type Turn } from './types'
@@ -58,6 +59,7 @@ async function copy(): Promise<void> {
       <ToolTrace v-if="toolRuns.length" :tools="toolRuns" />
       <AnalysisCards v-if="turn.analysis?.length" :cards="turn.analysis" />
       <Markdown v-if="turn.content" :text="turn.content" />
+      <PredictionLink v-if="!streaming && turn.meta?.requestId" :key="turn.meta.requestId" :request-id="turn.meta.requestId" />
     </template>
   </article>
 </template>

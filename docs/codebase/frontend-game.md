@@ -26,7 +26,7 @@
 | [router/index.ts](../../frontend/src/router/index.ts) / [startupGate.ts](../../frontend/src/stores/startupGate.ts) | `beforeEach` / `hasEntered` / `markEntered` / `unmarkEntered` / `rememberTarget` / `enterTarget` | 每个标签页第一次打开任何地址先转到 `/welcome` 并记住原地址；放行记录存 `sessionStorage`（键 `doghunt:startup-entered`），存储不可用时退回内存；跳转失败时撤回放行 |
 | [StartupView.vue](../../frontend/src/views/StartupView.vue) | `openScene` / `enter` / `dock` / `preview` / `warmGame` | 固定的标题、进入按钮、“开始比赛”、模块菜单、站点卡片、悬浮标签和声音开关；场景加载、失败、进入三种状态；`/welcome` 标了 `meta.fullscreen`，不套内页外壳 |
 | [StartupMenu.vue](../../frontend/src/components/startup/StartupMenu.vue) / [StationCard.vue](../../frontend/src/components/startup/StationCard.vue) | `preview` / `enter` 事件 | 模块菜单（悬停预览、点击直达）；镜头停靠后的站点说明卡片 |
-| [startup/modules.ts](../../frontend/src/startup/modules.ts) | `STARTUP_MODULES` / `moduleOf` | 六个模块的序号、名称、地址、在指挥室的位置；`planned: true` 的记录、统计、记忆标“预览” |
+| [startup/modules.ts](../../frontend/src/startup/modules.ts) | `STARTUP_MODULES` / `moduleOf` | 六个模块的序号、名称、地址、在指挥室的位置；六项均为 `planned: false`。效果统计连接本机数据，注单记录和长期记忆也已接入 |
 | [startup/stage.ts](../../frontend/src/startup/stage.ts) | `createStage` / `prepareGame` / `startGame` | 渲染器、主循环、自由环绕与停靠切换、指针交互、开场运镜、后台暂停、画质降档、资源释放；按需加载并预热比赛 |
 | [cameraRig.ts](../../frontend/src/startup/cameraRig.ts) / [picker.ts](../../frontend/src/startup/picker.ts) | `orbitLimits` / `CameraTween` / `StationPicker` | 镜头边界与横竖屏机位、绕桌弧线过渡；判断指针对准哪个站点 |
 | [startup/render/](../../frontend/src/startup/render/pipeline.ts) | `Pipeline` | 每帧顺序：室外画面 → 地面倒影 → 主画面 → 环境光遮蔽 → 泛光 → 调色；环境反射捕获 |
@@ -54,7 +54,7 @@
 | 进入流程 | 首次打开先到 `/welcome`；加载中“进入系统”立即可用，连点只跳一次；同一标签页刷新不再出现 | `router/index.ts`、`startupGate.ts`、`StartupView.enter` |
 | 场景 | 室内：战术桌、吊顶环形灯与投影机、左侧弧形工作台（九块动态屏）、右侧休息区、背墙项目标识、机柜、门和控制面板。室外：三种风格楼群窗灯、车流、球馆与探照灯、云层、闪电；玻璃上有雨珠、水汽和室内倒影。材质为 PBR，地面实时倒影，主光投影；后期含环境光遮蔽、泛光、色调曲线、色差、暗角、颗粒 | `startup/scene/`、`render/`、`materials/` |
 | 全息战术桌 | 十个棋子循环演示挡拆、突破分球、弱侧反跑三套示意战术 | `scene/hologram/plays.ts` |
-| 站点互动 | 六个站点：战术桌 = NBA 助手，一二三号工位 = 比赛与盘口、预测记录、效果统计，机柜 = 长期记忆，墙面面板 = 设置。悬停出标签和地面光环，点击停靠并出卡片；拖动、Esc 或“返回”回到自由环绕；菜单悬停预览、点击直达 | `stations.ts`、`picker.ts`、`StartupMenu.vue`、`StationCard.vue` |
+| 站点互动 | 六个站点：战术桌 = NBA 助手，一二三号工位 = 比赛与盘口、注单记录、效果统计，机柜 = 长期记忆，墙面面板 = 设置。悬停出标签和地面光环，点击停靠并出卡片；拖动、Esc 或“返回”回到自由环绕；菜单悬停预览、点击直达 | `stations.ts`、`picker.ts`、`StartupMenu.vue`、`StationCard.vue` |
 | 镜头 | 水平可转一整圈，竖直 52°–88°，距离 5–8 米，不能平移；约 3.6 秒开场运镜，期间按钮可用 | `cameraRig.ts` 的 `orbitLimits` |
 | 降级 | WebGL 不可用或上下文丢失时提示“当前无法显示 3D 场景，仍可进入系统”并可重试，菜单仍能直达；每次重试换新画布 | `StartupView.openScene` |
 | 性能与无障碍 | 三档画质，触屏从中档起步，帧率低时依次降分辨率、倒影、遮蔽；切到后台暂停，离开释放显卡资源；“减少动态效果”只画静止一帧；Tab 顺序以“进入系统”为首，随后六个菜单项 | `quality.ts`、`stage.ts` |

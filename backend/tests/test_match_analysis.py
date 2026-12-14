@@ -272,7 +272,7 @@ class SnapshotCardTests(unittest.TestCase):
             schedule, injuries = load_schedule(root / "schedule"), load_injuries(root / "injuries")
         now = datetime.fromisoformat(snap["_eval"]["now"].replace("Z", "+00:00"))
         selection = OddsSelection(**snap["_eval"]["selection"]) if selected else None
-        with patch("app.services.odds.injuries.datetime", wraps=datetime) as clock:
+        with patch("app.services.chat.context.payload.datetime", wraps=datetime) as clock:
             clock.now.return_value = now
             return build_payload(build_board(snap, now), selection, None, [], schedule, injuries, stats=stats)
 
@@ -280,14 +280,13 @@ class SnapshotCardTests(unittest.TestCase):
         card = self.payload()["analysis"]["s001-lal-den"]
         self.assertEqual((card["book"], card["consensus_home_point"], card["consensus_total"]), ("draftkings", -6.75, 231.0))
         spread = card["spread"]
-        self.assertEqual((spread["side"], spread["point"], spread["book"], spread["confidence"]), (HOME, -6.5, "draftkings", "中"))
-        self.assertEqual(spread["basis"], ["injury", "price", "rest"])
-        self.assertEqual(spread["expected"], [5.0, 11.0])
-        self.assertEqual((card["total"]["side"], card["total"]["confidence"]), (UNDER, "低"))
-        keys = {(f["market"], f["key"]): f for f in card["factors"]}
-        self.assertFalse(keys[(SPREAD, "strength")]["is_reason"])  # 9 对 6.75，差 2.2
-        self.assertEqual(keys[(SPREAD, "rest")]["points_to"], HOME)
-        self.assertEqual(card["missing"], [])
+        self.assertEqual((spread["side"], spread["point"], spread["book"], spread["confidence"]),
+                         ("Pass", -6.5, "draftkings", "未评级"))
+        self.assertEqual(spread["basis"], [])
+        self.assertEqual(spread["expected"], [])
+        self.assertEqual(card["total"]["status"], "pass")
+        self.assertFalse(any(f["is_reason"] for f in card["factors"]))
+        self.assertTrue(card["missing"])
 
     def test_whole_board_has_a_card_per_event_and_no_price_rows(self):
         analysis = self.payload(selected=False)["analysis"]
@@ -295,7 +294,7 @@ class SnapshotCardTests(unittest.TestCase):
         for card in analysis.values():
             self.assertIsNone(card["book"])
             self.assertFalse([f for f in card["factors"] if f["key"] == "price"])
-            self.assertLessEqual(card["spread"]["expected"][1] - card["spread"]["expected"][0], 6)
+            self.assertEqual(card["spread"]["expected"], [])
 
     def test_selected_missing_market_does_not_borrow_another_book(self):
         for market, lean, other, label in (("spreads", "spread", "total", "让分"), ("totals", "total", "spread", "总分")):

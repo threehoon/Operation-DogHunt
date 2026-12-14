@@ -98,6 +98,7 @@ def refresh_team_stats(root: Path | None = None, now: datetime | None = None) ->
         folder = (root or TEAM_STATS_ROOT) / (fetched.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid.uuid4().hex[:8])
         folder.mkdir(parents=True, exist_ok=False)
         record = {"provider": "DunkAPI", "fetched_at": fetched.isoformat(timespec="seconds").replace("+00:00", "Z"),
+                  "capture_completed_at": datetime.now(timezone.utc).isoformat(),
                   "season": season, "season_type": "regular", "method": data.get("method"), "teams": teams}
         with (folder / "team_stats.json").open("x", encoding="utf-8") as output:
             json.dump(record, output, ensure_ascii=False, indent=1)

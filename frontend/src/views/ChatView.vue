@@ -145,6 +145,7 @@ async function send(): Promise<void> {
       content: result.reply,
       analysis: liveCards.value.length ? liveCards.value : undefined,
       meta: {
+        requestId: result.requestId,
         model: result.model,
         seconds: (Date.now() - startedAt.value) / 1000,
         usage: result.usage ?? null,

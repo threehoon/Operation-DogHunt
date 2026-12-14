@@ -50,10 +50,10 @@ pilot backtest
 
 ## 在网页锁定与结算
 
-打开 `/records` 后，页面分两块：
+从注单记录页头部的「全场让分试点 ↗」进入 `/records/spread-pilot`（旧地址 `/records` 已改为手动注单记录，不再承载试点页）。试点页沿用原界面，分两块：
 
 - **今日候选（可写）。** `GET /api/v1/predictions/spread-pilot/candidates` 列最新盘口快照里美东今天及以后的比赛，按事件 ID、主客队与美东日期回读合规赛前快照。已在清单的比赛先固定比分 ID 与清单截止；可跳过缺场或不适用的赛程，但同场换 ID、同 ID 改美东日或主客队、赛前已标终场都会拒绝锁定。晚刷新盘口不会挤掉同场合规盘口。阶段为 `waiting`（窗口未到）、`ready`（可锁）、`blocked`（条件不齐）、`closed`（过期）或 `frozen`（已锁定）。页面区分美东清单日期、赛程覆盖至哪天和北京时间的采集/锁定窗口。清单未存时预检赛程覆盖、完整性和截止时间；截止后不提示补采盘口。
-- **试点台账（只读为主）。** `GET /api/v1/predictions/spread-pilot` 读取锁定覆盖率、判断、结算和同样本误差。记录页带 `include_score_status=true` 查看未结算场次的终场比分是否就绪（不取外部数据、不写结算）；缺赛后快照时提示用比赛页的「更新盘口」等待后台取比分。点记录详情看锁定时的报价和快照依据。效果统计默认真实台账，在首场结算之前也显示锁定覆盖率。
+- **试点台账（只读为主）。** `GET /api/v1/predictions/spread-pilot` 读取锁定覆盖率、判断、结算和同样本误差。试点页带 `include_score_status=true` 查看未结算场次的终场比分是否就绪（不取外部数据、不写结算）；缺赛后快照时提示用比赛页的「更新盘口」等待后台取比分。点记录详情看锁定时的报价和快照依据。效果统计默认真实台账，在首场结算之前也显示锁定覆盖率。
 
 写入类接口：`POST /predictions/spread-pilot/plan` 保存今日清单、`POST /predictions/spread-pilot/games/{event_id}/freeze` 锁定、`POST /predictions/spread-pilot/games/{event_id}/settle` 结算。三者都走 [web.py](../../backend/app/services/spread_pilot/web.py)：候选与锁定共用 `_prepare_candidate`，仍沿用 CLI 的 `prediction.prospective_issues`；网页锁定提交预览的盘口与赛程 SHA-256，若不同则返回 `candidate_sources_changed`，不写入；原有空请求仍可用。`plan` 走 `ledger.plan_day`/`planning.build_plan`，`settle` 走 `ledger.settle`/`settlement`。网页只对 `ready` 的场次给锁定按钮，拒绝未保存清单的写入（`plan_missing`）；CLI 仍允许清单外锁定，只作诊断。网页失败原因统一翻成中文，CLI 保留英文原文与顺序。
 

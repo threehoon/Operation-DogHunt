@@ -3,20 +3,20 @@
 只读，不改账本、不改提示词。数据不够或档位看不出区分度时只给 warnings，由人决定要不要改档位定义。
 
 口径：
-- 样本来自 `data/traces/*.json` 里的 `analysis_cards`，每张卡有让分与总分两个 `Lean`，各带 `confidence`（高/中/低）。
-- 比分来自 `data/season/*/season.json` 最新一份里已出比分的比赛；同一 (event_id, 市场) 只算最新的一次聊天，避免同一场被问几次就算几次。
+- 样本来自 `data/traces/*.json` 里的 `analysis_cards`。旧卡分高/中/低三档；V2 倾向和观望单列，观望不计胜负走。
+- 比分来自 `data/season/*/season.json` 最新一份的完赛比赛；同一 (event_id, 市场) 只算最新的赛前完整回答，来源时间也必须早于开赛。
 - 让分的 `point` 是球队视角的让分点（热门为负、受让为正，与 `match_analysis.lean` 一致），所以这一边赢盘的条件是
   `自己得分 - 对方得分 + point > 0`；差值正好是 0 记走盘。
 - 总分按 `Over`/`Under` 与卡片的总分线判定（Over 看 `实际总分 - point`，Under 反过来）。
-- 误差（MAE）用卡片预计区间的中点比实际值：让分比主队净胜分，总分比两队总分。
+- 误差（MAE）旧卡用预计区间中点，V2 用 estimate（含观望）；paired_mae 只对比同时有估计与共识的场次。
 """
 
 import json
 import logging
+from datetime import datetime
+from math import isfinite
 from pathlib import Path
 from statistics import mean
-
-from datetime import datetime, timezone
 
 from app.core import applog
 from app.services.odds.season import SEASON_ROOT, load_season
@@ -25,6 +25,7 @@ from app.services.spread_pilot.snapshots import eastern_day, timestamp
 logger = logging.getLogger(__name__)
 
 CONFIDENCE_ORDER = ("高", "中", "低")
+V2 = "match_analysis_v2"
 MARKETS = {"spread": "让分", "total": "总分"}
 # 总体少于这么多条只提醒、不给结论。
 MIN_SAMPLE = 10
@@ -46,7 +47,9 @@ def _finals(season: dict | None) -> dict[tuple[str, str, str], tuple[int, int]]:
         home_score, away_score = game.get("home_score"), game.get("away_score")
         if not isinstance(day, str) or not isinstance(home, str) or not isinstance(away, str):
             continue
-        if not isinstance(home_score, int) or not isinstance(away_score, int):
+        if game.get("status") and not str(game["status"]).lower().startswith("final"):
+            continue
+        if type(home_score) is not int or type(away_score) is not int or home_score + away_score <= 0:
             continue
         scores[(day, home, away)] = (home_score, away_score)
     return scores
@@ -69,62 +72,95 @@ def _midpoint(value: object) -> float | None:
     return (float(low) + float(high)) / 2
 
 
-def _spread(side: object, point: object, home: str, away: str,
-            scores: tuple[int, int]) -> tuple[float, float] | None:
-    """返回 (判定用的分差, 用于算误差的实际值)。"""
-    if not isinstance(side, str) or not isinstance(point, (int, float)) or side not in (home, away):
-        return None
-    home_score, away_score = scores
-    own, other = (home_score, away_score) if side == home else (away_score, home_score)
-    return own - other + float(point), home_score - away_score
+def _number(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value):
+        return float(value)
+    return None
 
 
-def _total(side: object, point: object, scores: tuple[int, int]) -> tuple[float, float] | None:
-    if not isinstance(side, str) or side not in TOTAL_SIDES or not isinstance(point, (int, float)):
-        return None
-    actual = float(sum(scores))
-    margin = actual - float(point) if side == "Over" else float(point) - actual
-    return margin, actual
+def _row(card: dict, market: str, lean: dict, final: tuple[int, int], answered: datetime, event: str) -> dict | None:
+    v2 = card.get("version") == V2
+    spread = market == "spread"
+    actual = final[0] - final[1] if spread else sum(final)
+    confidence, side = lean.get("confidence"), lean.get("side")
+    if v2 and lean.get("status") == "pass":
+        if side != "Pass" or confidence != "未评级":
+            return None
+        result = "pass"
+    else:
+        if v2 and (lean.get("status") != "lean" or confidence != "低"):
+            return None
+        point = _number(lean.get("point"))
+        sides = (card["home"], card["away"]) if spread else TOTAL_SIDES
+        if confidence not in CONFIDENCE_ORDER or point is None or side not in sides:
+            return None
+        if spread:
+            margin = (actual if side == card["home"] else -actual) + point
+        else:
+            margin = actual - point if side == "Over" else point - actual
+        result = _verdict(round(margin, 6))
 
-
-def _row(card: dict, market: str, confidence: str, verdict: tuple[float, float] | None,
-         lean: dict, started: datetime, event: object = None) -> dict | None:
-    if verdict is None:
-        return None
-    margin, actual = verdict
-    mid = _midpoint(lean.get("expected"))
+    estimate = _number(lean.get("estimate")) if v2 else _midpoint(lean.get("expected"))
+    consensus = _number(card.get("consensus_home_point" if spread else "consensus_total"))
+    if spread and consensus is not None:
+        consensus = -consensus  # 主队让分点转成主队净胜分，不随选边翻转。
     return {
         "event_id": card.get("event_id") or event, "market": market, "confidence": confidence,
-        "result": _verdict(round(margin, 6)), "error": None if mid is None else abs(mid - actual),
-        "started_at": started, "book": lean.get("book"),
+        "result": result, "answered_at": answered, "v2": v2,
+        "error": abs(estimate - actual) if estimate is not None else None,
+        "consensus_error": abs(consensus - actual) if consensus is not None else None,
     }
 
 
-def _started(record: dict, path: Path) -> datetime:
-    """哪次聊天更新：优先记录里的开始时间，缺失或写坏了退回文件修改时间。
-
-    退回 mtime 只适合本机正常写入的归档；整个目录被复制或恢复后 mtime 会一起变成复制时刻，
-    那时「最新」可能选错，但时间字段正常的轨迹不受影响。
-    """
-    value = record.get("started_at")
-    if isinstance(value, str) and value:
-        try:
-            return timestamp(value)
-        except ValueError:
-            pass
-    return datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+def _answered_at(record: dict) -> datetime | None:
+    """旧归档允许只记开始时间；显式失败、损坏或倒序的时间不能靠文件时间补齐。"""
+    if record.get("outcome", "ok") not in ("done", "ok") or record.get("reply_complete", True) is not True:
+        return None
+    try:
+        started = timestamp(record.get("started_at"))
+        ended = timestamp(record["ended_at"]) if "ended_at" in record else started
+    except (ValueError, OverflowError):
+        return None
+    return ended if started <= ended else None
 
 
-def _card_rows(card: object, started: datetime, scores: dict[tuple[str, str, str], tuple[int, int]],
-               event: object = None) -> list[dict]:
+def _sources_before(sources: object, start: datetime, answered: datetime | None = None) -> bool:
+    """卡片的来源是时间串；归档的盘口来源还包含快照元数据。空值表示该项资料缺失。"""
+    if sources is None:
+        return True
+    if not isinstance(sources, dict):
+        return False
+    for key, value in sources.items():
+        if key in ("history_files", "carried"):
+            continue
+        stamps = (value.get("fetched_at"), value.get("capture_completed_at")) if isinstance(value, dict) else (value,)
+        for at in stamps:
+            if at is not None:
+                when = timestamp(at)
+                if when >= start or (answered is not None and when > answered):
+                    return False
+    return True
+
+
+def _card_rows(card: object, answered: datetime, scores: dict[tuple[str, str, str], tuple[int, int]],
+               event: str, sources: object) -> list[dict]:
     if not isinstance(card, dict):
         return []
     home, away = card.get("home"), card.get("away")
     if not isinstance(home, str) or not isinstance(away, str):
         return []
     try:
-        day = eastern_day(timestamp(card.get("commence_time")))
-    except ValueError:
+        start = timestamp(card.get("commence_time"))
+        cutoff = answered if card.get('version') == V2 else None
+        if answered >= start or not _sources_before(sources, start, cutoff) or not _sources_before(card.get("sources"), start, cutoff):
+            return []
+        factors = card.get("factors", [])
+        if not isinstance(factors, list) or any(
+            not _sources_before({'factor': f.get('fetched_at')}, start, cutoff) for f in factors if isinstance(f, dict)
+        ):
+            return []
+        day = eastern_day(start)
+    except (ValueError, OverflowError):
         return []
     final = scores.get((day.isoformat(), home, away))
     if final is None:
@@ -134,14 +170,7 @@ def _card_rows(card: object, started: datetime, scores: dict[tuple[str, str, str
         lean = card.get(market)
         if not isinstance(lean, dict):
             continue
-        confidence = lean.get("confidence")
-        if confidence not in CONFIDENCE_ORDER:
-            continue
-        if market == "spread":
-            verdict = _spread(lean.get("side"), lean.get("point"), home, away, final)
-        else:
-            verdict = _total(lean.get("side"), lean.get("point"), final)
-        row = _row(card, market, confidence, verdict, lean, started, event)
+        row = _row(card, market, lean, final, answered, event)
         if row is not None:
             rows.append(row)
     return rows
@@ -149,7 +178,7 @@ def _card_rows(card: object, started: datetime, scores: dict[tuple[str, str, str
 
 def _samples(trace_dir: Path, scores: dict[tuple[str, str, str], tuple[int, int]]) -> tuple[list[dict], dict]:
     """同一 (event_id, 市场) 只留最新的一条轨迹，避免同一场被反复提问重复计入。"""
-    counts = {"traces": 0, "unreadable": 0, "samples": 0, "duplicates": 0}
+    counts = {"traces": 0, "unreadable": 0, "samples": 0}
     seen: dict[tuple[object, str], dict] = {}
     for path in sorted(Path(trace_dir).glob("*.json")):
         counts["traces"] += 1
@@ -163,17 +192,23 @@ def _samples(trace_dir: Path, scores: dict[tuple[str, str, str], tuple[int, int]
         cards = record.get("analysis_cards")
         if not isinstance(cards, dict):
             continue
-        started = _started(record, path)
-        for key, card in cards.items():
-            for row in _card_rows(card, started, scores, key):
+        answered = _answered_at(record)
+        if answered is None:
+            continue
+        for event, card in cards.items():
+            if isinstance(card, dict) and card.get('version') == V2:
+                if record.get('reply_complete') is not True or not record.get('ended_at'):
+                    continue
+            for row in _card_rows(card, answered, scores, event, record.get("sources")):
                 key = (row["event_id"], row["market"])
-                counts["samples"] += 1
+                if not row["v2"]:
+                    counts["samples"] += 1
                 old = seen.get(key)
-                if old is not None:
-                    counts["duplicates"] += 1
-                    if old["started_at"] >= row["started_at"]:
-                        continue
-                seen[key] = row
+                # 时间精度无法区分先后时保留观望，不按文件名挑出倾向。
+                if old is None or answered > old["answered_at"] or (
+                    answered == old["answered_at"] and row["result"] == "pass"
+                ):
+                    seen[key] = row
     return list(seen.values()), counts
 
 
@@ -195,6 +230,21 @@ def _market(picks: list[dict]) -> dict:
         **_bucket(picks),
         "buckets": {name: _bucket([row for row in picks if row["confidence"] == name])
                     for name in CONFIDENCE_ORDER},
+    }
+
+
+def _v2_market(rows: list[dict]) -> dict:
+    passes = sum(row["result"] == "pass" for row in rows)
+    leans = len(rows) - passes
+    paired = [row for row in rows if row["error"] is not None and row["consensus_error"] is not None]
+    return {
+        **_bucket(rows), "passes": passes, "leans": leans,
+        "coverage": round(leans / len(rows), 4) if rows else None,
+        "paired_mae": {
+            "games": len(paired),
+            "estimate": round(mean(row["error"] for row in paired), 3) if paired else None,
+            "consensus": round(mean(row["consensus_error"] for row in paired), 3) if paired else None,
+        },
     }
 
 
@@ -227,7 +277,10 @@ def report(trace_dir: Path | None = None, season_root: Path | None = None) -> di
     root = Path(season_root) if season_root is not None else SEASON_ROOT
     season = load_season(root)
     scores = _finals(season)
-    rows, counts = _samples(directory, scores)
+    # 先跨版本按比赛、玩法去重，再分开统计；否则新的观望会被旧倾向顶替。
+    latest, counts = _samples(directory, scores)
+    rows = [row for row in latest if not row["v2"]]
+    v2 = [row for row in latest if row["v2"]]
     settled = len(rows)
     markets = {market: _market([row for row in rows if row["market"] == market]) for market in MARKETS}
     result = {
@@ -236,11 +289,17 @@ def report(trace_dir: Path | None = None, season_root: Path | None = None) -> di
         "season_fetched_at": season.get("fetched_at") if isinstance(season, dict) else None,
         "counts": {
             **counts,
+            # 旧报表只显示旧卡；被新版覆盖的旧卡同样算作去重。
+            "duplicates": counts["samples"] - settled,
             "settled": settled,
             "games": len({row["event_id"] for row in rows}),
             "missing_expected": sum(1 for row in rows if row["error"] is None),
         },
         "markets": markets,
+        "v2": {
+            "version": V2,
+            "markets": {market: _v2_market([row for row in v2 if row["market"] == market]) for market in MARKETS},
+        },
         "warnings": _warnings(settled, markets),
     }
     if settled:

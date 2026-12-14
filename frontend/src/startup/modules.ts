@@ -15,12 +15,12 @@ export interface StartupModule {
   planned: boolean
 }
 
-/** 记录和统计仍是演示；记忆页默认连接本机接口。 */
+/** 统计保留演示入口；记忆页默认连接本机接口。 */
 export const STARTUP_MODULES: StartupModule[] = [
   { id: 'assistant', mark: '01', label: 'NBA 助手', route: '/', place: '战术桌', summary: '从一场比赛开始提问，结合已保存的比赛与盘口做分析。', planned: false },
   { id: 'matches', mark: '02', label: '比赛与盘口', route: '/matches', place: '一号工位', summary: '查看已开盘比赛的北京时间、让分与大小分，手动更新报价。', planned: false },
-  { id: 'records', mark: '03', label: '预测记录', route: '/records', place: '二号工位', summary: '留住每次判断及当时的盘口，让后续复盘有据可查。', planned: true },
-  { id: 'statistics', mark: '04', label: '效果统计', route: '/statistics', place: '三号工位', summary: '在积累真实赛前记录后，分别观察让分和大小分的表现。', planned: true },
+  { id: 'records', mark: '03', label: '注单记录', route: '/records', place: '二号工位', summary: '记下已经下注的比赛和成交信息，赛后逐笔核对结算。', planned: false },
+  { id: 'statistics', mark: '04', label: '效果统计', route: '/statistics', place: '三号工位', summary: '查看个人盈亏和 AI 战绩，逐场复盘，跟踪策略验证进度。', planned: false },
   { id: 'memory', mark: '05', label: '长期记忆', route: '/memory', place: '机柜区', summary: '像一本有目录的笔记：父块组织主题，子块保存具体内容。', planned: false },
   { id: 'settings', mark: '06', label: '设置', route: '/settings', place: '控制面板', summary: '查看运行状态，调整本机的显示偏好；数据源与模型规则待后端支持。', planned: false },
 ]

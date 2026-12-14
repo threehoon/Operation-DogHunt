@@ -10,11 +10,14 @@ import { board, boardStale, checkHealth, health, model, now } from '@/stores/sys
 const route = useRoute()
 
 const current = computed(() => STARTUP_MODULES.find((item) => item.route === route.path) ?? null)
+/** 试点台账挂在二号工位下，但没有单独的工位入口。 */
+const trail = computed(() => route.name === 'records-spread-pilot'
+  ? { place: '二号工位', label: '全场让分试点' }
+  : { place: current.value?.place ?? '未知位置', label: current.value?.label ?? '页面不存在' })
 /** 当前页面是否正在显示演示数据。 */
 const showingDemo = computed(() => {
   if (route.name === 'matches') return boardIsDemo.value
-  if (route.name === 'records') return demoEnabled.value && route.query.demo === '1'
-  return route.name === 'statistics' && demoEnabled.value
+  return (route.name === 'records' || route.name === 'statistics') && demoEnabled.value && route.query.demo === '1'
 })
 const clock = computed(() => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(now.value))
 
@@ -42,8 +45,8 @@ const healthChip = computed(() => {
       <RouterLink to="/" class="strip-brand" aria-label="DogHunt 首页">DOGHUNT</RouterLink>
       <ol class="crumbs" aria-label="当前位置">
         <li>指挥室</li>
-        <li>{{ current?.place ?? '未知位置' }}</li>
-        <li aria-current="page">{{ current?.label ?? '页面不存在' }}</li>
+        <li>{{ trail.place }}</li>
+        <li aria-current="page">{{ trail.label }}</li>
       </ol>
     </div>
     <div class="strip-right">
@@ -75,7 +78,7 @@ const healthChip = computed(() => {
   position: sticky; top: 0; z-index: 20; display: flex; align-items: stretch; justify-content: space-between; gap: 16px; height: var(--strip-height); padding: 0 0 0 40px;
   border-bottom: 1px solid var(--line); background: rgba(5, 8, 11, .92);
 }
-.strip-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.strip-left { display: flex; flex-shrink: 0; align-items: center; gap: 14px; }
 .strip-brand { display: none; font-family: var(--font-num); font-size: 15px; font-weight: 600; letter-spacing: .16em; }
 .crumbs { display: flex; align-items: center; margin: 0; padding: 0; list-style: none; font-size: 12px; letter-spacing: .1em; color: var(--text-3); white-space: nowrap; }
 .crumbs li + li::before { content: '/'; margin: 0 10px; color: var(--line-3); }
@@ -89,6 +92,7 @@ const healthChip = computed(() => {
 }
 .chip:hover:not(:disabled) { background: rgba(160, 190, 202, .05); color: var(--text); }
 .chip:focus-visible { outline-offset: -3px; }
+.chip--snapshot, .chip--model { min-width: 0; }
 .chip-key { color: var(--text-3); letter-spacing: .1em; }
 .chip b { max-width: 180px; overflow: hidden; font-weight: 400; font-variant-numeric: tabular-nums; text-overflow: ellipsis; color: var(--text); }
 .chip-version { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-3); }

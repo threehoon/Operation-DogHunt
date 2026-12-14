@@ -44,9 +44,9 @@ onMounted(load)
   <EmptyState v-else-if="loading" title="正在读取试点战绩"><p role="status">正在读全场让分试点的锁定与结算记录。</p></EmptyState>
   <template v-else-if="ledger && summary && coverage">
     <EmptyState v-if="!settled" title="试点台账还没有可统计的战绩">
-      <p>台账里有 {{ summary.counts.locked }} 场正式锁定，还没结算出结果。锁定和结算都在<RouterLink to="/records">预测记录</RouterLink>页完成。</p>
+      <p>台账里有 {{ summary.counts.locked }} 场正式锁定，还没结算出结果。锁定和结算都在<RouterLink to="/records/spread-pilot">全场让分试点</RouterLink>页完成。</p>
       <p class="score-hint">演示数据只用于看界面，不代表真实表现。</p>
-      <template #actions><RouterLink class="btn btn--primary" to="/records">去预测记录页</RouterLink></template>
+      <template #actions><RouterLink class="btn btn--primary" to="/records/spread-pilot">去试点页</RouterLink></template>
     </EmptyState>
     <div class="metrics" :class="{ 'metrics--pending': !settled }">
       <article class="panel panel-pad">
@@ -76,7 +76,7 @@ onMounted(load)
     </div>
     <p class="score-note">
       正式样本 {{ settled }} 场已结算 · {{ summary.counts.pending }} 场待结算 · 观测到有方向 {{ summary.counts.lean }} 场（占锁定 {{ percent(summary.direction.lean_coverage_of_locked) }}）。
-      <RouterLink to="/records">查看台账明细 ↗</RouterLink>
+      <RouterLink to="/records/spread-pilot">查看台账明细 ↗</RouterLink>
     </p>
     <p v-if="settled > 0 && settled < 40" class="alert alert--warn score-warning">已结算样本还不到 40 场，比例容易上下跳；先按锁定流程攒样本，再据此改方法。</p>
   </template>

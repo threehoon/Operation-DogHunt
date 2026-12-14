@@ -3,13 +3,26 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 
 const open = defineModel<boolean>('open', { required: true })
-defineProps<{ label: string; wide?: boolean }>()
+const props = defineProps<{
+  label: string
+  wide?: boolean
+  dismissLocked?: boolean
+  focusClose?: boolean
+}>()
+const emit = defineEmits<{ returned: [restored: boolean] }>()
 
 const panel = ref<HTMLElement | null>(null)
+const close = ref<HTMLButtonElement | null>(null)
 let returnFocus: HTMLElement | null = null
+let originalOverflow = ''
+
+function dismiss() {
+  if (!props.dismissLocked) open.value = false
+}
 
 function focusable(): HTMLElement[] {
-  return Array.from(panel.value?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), select:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex="0"]') ?? [])
+  return Array.from(panel.value?.querySelectorAll<HTMLElement>('a[href], button, select, input, textarea, [tabindex="0"]') ?? [])
+    .filter(node => node.tabIndex >= 0 && !node.matches(':disabled') && node.getClientRects().length > 0)
 }
 
 /** Tab 走到头时绕回另一头，不让焦点落到遮罩后面的页面上。 */
@@ -21,42 +34,47 @@ function onTab(event: KeyboardEvent): void {
   }
   const first = items[0]
   const last = items[items.length - 1]
-  if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.value)) {
+  const outside = !panel.value?.contains(document.activeElement)
+  if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.value || outside)) {
     event.preventDefault()
     last.focus()
-  } else if (!event.shiftKey && document.activeElement === last) {
+  } else if (!event.shiftKey && (document.activeElement === last || outside)) {
     event.preventDefault()
     first.focus()
   }
 }
 
-function lockScroll(locked: boolean): void {
-  document.documentElement.style.overflow = locked ? 'hidden' : ''
+function unlockScroll() {
+  document.documentElement.style.overflow = originalOverflow
 }
 
-watch(open, async (value) => {
-  lockScroll(value)
+watch(open, async (value, previous) => {
   if (value) {
+    originalOverflow = document.documentElement.style.overflow
+    document.documentElement.style.overflow = 'hidden'
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     await nextTick()
-    panel.value?.focus()
-  } else {
-    returnFocus?.focus()
+    if (open.value) (props.focusClose ? close.value : panel.value)?.focus()
+  } else if (previous) {
+    unlockScroll()
+    // A list refresh can remove the opening button while the drawer is open.
+    if (returnFocus?.isConnected) returnFocus.focus()
+    emit('returned', returnFocus !== null && document.activeElement === returnFocus)
     returnFocus = null
   }
 }, { immediate: true })
 
-onBeforeUnmount(() => lockScroll(false))
+onBeforeUnmount(() => { if (open.value) unlockScroll() })
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="drawer">
-      <div v-if="open" class="drawer-layer" @mousedown.self="open = false">
-        <section ref="panel" class="drawer" :class="{ wide }" role="dialog" aria-modal="true" :aria-label="label" tabindex="-1" @keydown.esc.stop="open = false" @keydown.tab="onTab">
+      <div v-if="open" class="drawer-layer" @mousedown.self="dismiss">
+        <section ref="panel" class="drawer" :class="{ wide, 'drawer--workflow': focusClose }" role="dialog" aria-modal="true" :aria-label="label" tabindex="-1" @keydown.esc.stop="dismiss" @keydown.tab="onTab">
           <header class="drawer-head">
             <div class="drawer-title"><slot name="title" /></div>
-            <button type="button" class="icon-btn" aria-label="关闭" @click="open = false">
+            <button ref="close" type="button" class="icon-btn" aria-label="关闭" :aria-disabled="dismissLocked || undefined" @click="dismiss">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" /></svg>
             </button>
           </header>
@@ -87,6 +105,8 @@ onBeforeUnmount(() => lockScroll(false))
   .drawer-head { padding: 18px 14px 14px 18px; }
   .drawer-body { padding: 18px 18px 24px; }
   .drawer-foot { padding-left: 18px; padding-right: 18px; }
+  .drawer--workflow .drawer-head .icon-btn { flex: 0 0 44px; width: 44px; height: 44px; }
+  .drawer--workflow .drawer-foot :slotted(.btn) { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .drawer-enter-active, .drawer-leave-active, .drawer-enter-active .drawer, .drawer-leave-active .drawer { transition: none; }

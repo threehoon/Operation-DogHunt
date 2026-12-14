@@ -38,7 +38,7 @@ SPECS: tuple[dict, ...] = (
     },
     {
         "name": "analysis_card",
-        "description": "某一场比赛的服务端分析卡：预计比分范围、分歧、是否算选边理由、把握档位。预测数字只能引用这里。",
+        "description": "独立比分、对位证据、反证情景、历史误差与缺口。pass 为观望，不可据点估计选边。",
         "parameters": {
             "type": "object",
             "properties": {"event_id": {"type": "string", "description": "比赛编号，来自 market_board。"}},
@@ -223,7 +223,11 @@ def _card(payload: dict, event_id: str) -> dict:
     if event_id not in cards:
         _event(payload, event_id)  # 编号不存在时给出明确报错
         return {"event_id": event_id, "analysis": None, "note": "这场没有分析卡，不要自行推算预测数字。"}
-    return {"event_id": event_id, "analysis": cards[event_id]}
+    card = cards[event_id]
+    if card.get('version') == 'match_analysis_v2':
+        # 保留完整决策与反证，去掉已转入 evidence 的重复说明。
+        card = {k: v for k, v in card.items() if k != 'factors'}
+    return {"event_id": event_id, "analysis": card}
 
 
 def _backtest(arguments: dict) -> dict:
