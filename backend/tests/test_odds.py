@@ -338,6 +338,26 @@ class ScheduleTests(unittest.TestCase):
         with patch.object(bdl.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)):
             self.assertEqual([g["id"] for g in bdl.fetch_games("k", ["2026-11-10", "2026-11-11"])], [1, 2])
         self.assertEqual(seen, [("k", ["2026-11-10", "2026-11-11"], None), ("k", ["2026-11-10", "2026-11-11"], "7")])
-        with patch.object(bdl.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(429)), **kw)):
-            with self.assertRaises(bdl.ScheduleError):
+        with patch.object(bdl.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(lambda r: httpx.Response(429)), **kw)), \
+             patch.object(bdl, "_sleep") as sleep:
+            with self.assertRaises(bdl.ScheduleError) as caught:
                 bdl.fetch_games("k", ["2026-11-10", "2026-11-11"])
+        self.assertIn("已重试 2 次", str(caught.exception))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [61.0, 61.0])
+
+    def test_429_retries_with_retry_after_then_succeeds(self):
+        import httpx
+        bdl = self.schedule.balldontlie
+        responses = [httpx.Response(429, headers={"Retry-After": "7"}), httpx.Response(200, json={"data": [{"id": 9}], "meta": {}})]
+        calls = []
+
+        def handler(request):
+            calls.append(request.url.params.get("cursor"))
+            return responses[min(len(calls) - 1, len(responses) - 1)]
+
+        real = httpx.Client
+        with patch.object(bdl.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)), \
+             patch.object(bdl, "_sleep") as sleep:
+            self.assertEqual([g["id"] for g in bdl.fetch_games("k", ["2026-11-10"])], [9])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [7.0])

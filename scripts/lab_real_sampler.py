@@ -19,7 +19,7 @@ from app.services.odds.schedule import TEAM_BY_ABBR, normalize_games
 from app.services.odds.season import load_season
 from app.services.odds.team_stats import load_team_stats
 from app.services.strategy_lab.capture import WINDOW
-from app.services.strategy_lab.sampling import checked_day, instant, plan, stamp
+from app.services.strategy_lab.sampling import ET, checked_day, instant, plan, stamp
 from app.services.strategy_lab.sandbox import Sandbox
 from app.services.strategy_lab.settle import Settler
 
@@ -43,11 +43,11 @@ def log(event, **fields):
     print(json.dumps(dict(event=event, at=stamp(now()), **fields), ensure_ascii=False), flush=True)
 
 
-def schedule_snapshot(key, day):
+def schedule_snapshot(key, day, *, before_request=None):
     requested = now()
     value = date.fromisoformat(day)
     days = [(value - timedelta(days=n)).isoformat() for n in range(5, -1, -1)]
-    raw = balldontlie.fetch_games(key, days)
+    raw = balldontlie.fetch_games(key, days, before_request=before_request)
     games = normalize_games(raw)
     by_id = {g['id']: g for g in games}
     for item in raw:
@@ -132,8 +132,10 @@ def capture(directory, sandbox, day, schedule_key, odds_key, cap):
     while True:
         clock = now()
         if clock >= next_schedule:
+            deadline = settlement_deadline(day, sampling_plan)
+            check_deadline(deadline)
             try:
-                snapshot, _ = schedule_snapshot(schedule_key, day)
+                snapshot, _ = schedule_snapshot(schedule_key, day, before_request=lambda: check_deadline(deadline))
             except balldontlie.ScheduleError as exc:
                 errors += 1
                 log('schedule_error', message=str(exc), consecutive=errors)
@@ -161,11 +163,13 @@ def capture(directory, sandbox, day, schedule_key, odds_key, cap):
         clock = now()
         due = [target for target in targets if target - WINDOW <= clock <= target]
         if due:
+            check_deadline(settlement_deadline(day, sampling_plan))
             # Group overlapping windows when the single board lies inside both windows.
             target = due[0]
             capture_time = instant(board['capture_completed_at']) if board else None
             if not capture_time or not target - WINDOW <= capture_time <= target:
                 if reserve_attempt(directory, cap, stamp(target)):
+                    check_deadline(settlement_deadline(day, sampling_plan))
                     try:
                         board = odds_snapshot(odds_key)
                     except odds_tool.FetchError as exc:
@@ -216,19 +220,38 @@ def saved(directory, prefix, default=None):
     return json.loads(paths[-1].read_text()) if paths else default
 
 
+def settlement_deadline(day, sampling_plan):
+    # Bound old jobs even after temporary files have been removed.
+    end = datetime.fromisoformat(day).replace(tzinfo=ET) + timedelta(days=1)
+    latest = end.astimezone(timezone.utc)
+    if sampling_plan is not None:
+        if sampling_plan['date_et'] != day:
+            raise ValueError('Saved plan belongs to another date')
+        tips = [instant(g['start_utc']) for g in sampling_plan['games'] if g['start_utc']]
+        if tips:
+            latest = min(max(tips), latest)
+    return latest + timedelta(hours=5)
+
+
+def check_deadline(deadline):
+    if now() >= deadline:
+        raise ValueError('Settlement deadline reached with unfinished or missing games')
+
+
 def settle_day(directory, sandbox, day, schedule_key, sampling_plan):
-    tips = [instant(g['start_utc']) for g in sampling_plan['games'] if g['start_utc']]
-    if not tips:
+    if not any(g['start_utc'] for g in sampling_plan['games']):
         raise ValueError('No timed games to settle')
-    ready, deadline = max(tips) + timedelta(hours=2, minutes=30), max(tips) + timedelta(hours=5)
+    deadline = settlement_deadline(day, sampling_plan)
+    ready = deadline - timedelta(hours=2, minutes=30)
     settler = Settler(directory, now)
     previous = {int(k): v for k, v in saved(directory, 'scores', {}).items()}
     errors = 0
     while now() < ready:
         time.sleep(min(30, max(0, (ready - now()).total_seconds())))
     while True:
+        check_deadline(deadline)
         try:
-            snapshot, raw = schedule_snapshot(schedule_key, day)
+            snapshot, raw = schedule_snapshot(schedule_key, day, before_request=lambda: check_deadline(deadline))
         except balldontlie.ScheduleError as exc:
             errors += 1
             log('schedule_error', message=str(exc), consecutive=errors)
@@ -250,9 +273,7 @@ def settle_day(directory, sandbox, day, schedule_key, sampling_plan):
             log('settlement', file=filename, coverage=view['coverage'], unfinished=unfinished)
             if finished:
                 return
-        if now() >= deadline:
-            raise ValueError('Settlement deadline reached with unfinished or missing games')
-        time.sleep(SETTLEMENT_INTERVAL.total_seconds())
+        time.sleep(max(0, min(SETTLEMENT_INTERVAL, deadline - now()).total_seconds()))
 
 
 def main():
@@ -265,13 +286,24 @@ def main():
     if args.odds_cap < ODDS_COST:
         parser.error('odds cap must cover at least one request')
     os.umask(0o077)
-    sandbox = Sandbox(args.dir, now)
+    if not args.dir.is_dir():
+        check_deadline(settlement_deadline(day, None))
+        args.dir.mkdir(parents=True, exist_ok=True)
     with (args.dir / 'sampler.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        report = saved(args.dir, 'day-report')
+        if report is not None:
+            if report['date_et'] != day:
+                raise ValueError('Day report belongs to another date')
+            # End polling even when evidence is insufficient for research.
+            if report['unfinished'] == []:
+                return
+        check_deadline(settlement_deadline(day, saved(args.dir, 'plan')))
         schedule_key = balldontlie.load_key()
         if not schedule_key:
             raise ValueError('BALLDONTLIE key unavailable')
         odds_key = odds_tool.load_key()
+        sandbox = Sandbox(args.dir, now)
         sampling_plan = capture(args.dir, sandbox, day, schedule_key, odds_key, args.odds_cap)
         settle_day(args.dir, sandbox, day, schedule_key, sampling_plan)
 
