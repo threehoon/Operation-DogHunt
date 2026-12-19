@@ -1,3 +1,4 @@
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -96,6 +97,21 @@ class Settings(BaseSettings):
     research_publications: Path | None = None
     research_inputs: Path | None = None
     research_releases: Path | None = None
+    # 每日自动预测：后台只处理当前美东比赛日。默认关闭；模型调用还需授权说明与正数单价。
+    forecast_learning: bool = False
+    forecast_learning_fetch: bool = False
+    forecast_learning_stats: bool = False
+    forecast_learning_ai: bool = False
+    forecast_learning_approval_ref: str = ""
+    forecast_learning_max_cost: Decimal = Field(default=Decimal("0"), ge=0, le=100000)
+    forecast_learning_interval_seconds: int = Field(default=900, ge=300, le=86400)
+    forecast_daily_auto: bool = False
+    forecast_daily_max_calls: int = Field(default=20, ge=1, le=10000)
+    forecast_daily_max_cost: Decimal = Field(default=Decimal("10"), gt=0, le=Decimal("100000"))
+    forecast_daily_currency: str = Field(default="CNY", pattern=r"^[A-Z]{3}$")
+    forecast_daily_approval_ref: str = Field(default="", max_length=160)
+    forecast_daily_interval_seconds: float = Field(default=25, ge=5, le=300)
+    forecast_daily_workers: int = Field(default=2, ge=1, le=3)
 
     @field_validator('research_journal', 'research_publications', 'research_inputs', 'research_releases', mode='before')
     @classmethod

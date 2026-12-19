@@ -10,10 +10,12 @@ import { board, boardStale, checkHealth, health, model, now } from '@/stores/sys
 const route = useRoute()
 
 const current = computed(() => STARTUP_MODULES.find((item) => item.route === route.path) ?? null)
-/** 试点台账挂在二号工位下，但没有单独的工位入口。 */
-const trail = computed(() => route.name === 'records-spread-pilot'
-  ? { place: '二号工位', label: '全场让分试点' }
-  : { place: current.value?.place ?? '未知位置', label: current.value?.label ?? '页面不存在' })
+/** 试点台账挂在二号工位下，今日预测是一号工位的独立页面，都单独给出面包屑。 */
+const trail = computed(() => {
+  if (route.name === 'records-spread-pilot') return { place: '二号工位', label: '全场让分试点' }
+  if (route.name === 'predictions') return { place: '一号工位', label: '今日预测' }
+  return { place: current.value?.place ?? '未知位置', label: current.value?.label ?? '页面不存在' }
+})
 /** 当前页面是否正在显示演示数据。 */
 const showingDemo = computed(() => {
   if (route.name === 'matches') return boardIsDemo.value

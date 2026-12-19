@@ -134,3 +134,88 @@ def settle_spread_game(event_id: str, response: Response,
     response.headers["Cache-Control"] = "no-store"
     return _writes(lambda: web.settle(settings.spread_pilot_ledger_path, settings.spread_pilot_book,
                                       event_id, datetime.now(timezone.utc)))
+
+
+# ---------------------------------------------------------------------------
+# 每日自动预测（方案：/tmp/plan_daily.md）
+# ---------------------------------------------------------------------------
+import re as _re  # noqa: E402
+
+from app.services.forecast import daily_auto, daily_history  # noqa: E402
+from app.services.wagers import WagerError  # noqa: E402
+
+_DAY_RE = _re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+@router.get("/today")
+def predictions_today(response: Response, settings: Annotated[Settings, Depends(get_settings)],
+                      day: str | None = None) -> dict:
+    """当日（默认当前美东比赛日）全部比赛的规则结论、AI 解释与状态。"""
+    response.headers["Cache-Control"] = "no-store"
+    if day is not None and not _DAY_RE.match(day):
+        raise HTTPException(status_code=422, detail="日期格式应为 YYYY-MM-DD。", headers=dict(NO_STORE))
+    try:
+        return daily_auto.today(day, settings=settings)
+    except daily_auto.InactiveDayError as exc:
+        raise HTTPException(status_code=409, detail=exc.message, headers=dict(NO_STORE)) from None
+    except ValueError:
+        raise HTTPException(status_code=422, detail="日期格式应为 YYYY-MM-DD。", headers=dict(NO_STORE)) from None
+    except (WagerError, OSError, sqlite3.Error):
+        logger.warning("每日预测今日视图暂时不可用。")
+        raise HTTPException(status_code=503, detail="暂时无法读取今日预测，请稍后重试。",
+                            headers=dict(NO_STORE)) from None
+
+
+@router.get("/history/days")
+def predictions_history_days(response: Response) -> dict:
+    """已保存每日规则预测的比赛日列表；只读，不取数也不初始化调度进度。"""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return daily_history.days()
+    except daily_history.HistoryUnavailableError:
+        logger.warning("每日预测历史日期暂时不可用。")
+        raise HTTPException(status_code=503, detail="暂时无法读取已保存的预测记录，请稍后重试。",
+                            headers=dict(NO_STORE)) from None
+
+
+@router.get("/history")
+def predictions_history(response: Response, day: str | None = None) -> dict:
+    """按比赛日回看已保存的规则结论与 AI 复核；不取数、不调用模型、不写预测或账本。"""
+    response.headers["Cache-Control"] = "no-store"
+    if day is None:
+        raise HTTPException(status_code=422, detail="请选择要查看的比赛日（YYYY-MM-DD）。",
+                            headers=dict(NO_STORE))
+    try:
+        return daily_history.day(day)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="日期格式应为 YYYY-MM-DD。",
+                            headers=dict(NO_STORE)) from None
+    except daily_history.HistoryUnavailableError:
+        logger.warning("每日预测历史记录暂时不可用。")
+        raise HTTPException(status_code=503, detail="暂时无法读取已保存的预测记录，请稍后重试。",
+                            headers=dict(NO_STORE)) from None
+
+
+@router.get("/status")
+def predictions_status(response: Response, settings: Annotated[Settings, Depends(get_settings)]) -> dict:
+    """调度状态、预算用量与今日计数。"""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return daily_auto.status(settings=settings)
+    except (WagerError, OSError, sqlite3.Error):
+        logger.warning("每日预测调度状态暂时不可用。")
+        raise HTTPException(status_code=503, detail="暂时无法读取调度状态，请稍后重试。",
+                            headers=dict(NO_STORE)) from None
+
+
+@router.post("/refresh")
+def predictions_refresh(response: Response, settings: Annotated[Settings, Depends(get_settings)]) -> dict:
+    """手动触发一次取数 + tick；仍受取数冷却与预算约束。"""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return daily_auto.refresh(settings)
+    except daily_auto.DailyRefreshError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message, headers=dict(NO_STORE)) from None
+    except (WagerError, OSError, sqlite3.Error):
+        logger.warning("每日预测手动更新失败。")
+        raise HTTPException(status_code=503, detail="更新失败，请稍后重试。", headers=dict(NO_STORE)) from None

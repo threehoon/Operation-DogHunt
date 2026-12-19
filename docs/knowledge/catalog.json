@@ -1,0 +1,70 @@
+{
+  "format": "doghunt-knowledge-0.2",
+  "scope": "nba-regular-season-pregame-full-game",
+  "entries": {
+    "ANA-01": "analysis/球队实力与近期状态.md",
+    "ANA-02": "analysis/伤病与轮换.md",
+    "ANA-03": "analysis/赛程体能与战术对位.md",
+    "ANA-04": "analysis/盘口与市场变化.md",
+    "ANA-05": "analysis/球员角色与替代能力.md",
+    "ANA-06": "analysis/教练调整与战术对位.md",
+    "ANA-07": "analysis/比赛性质与战意证据.md",
+    "ANA-08": "analysis/历史交锋与相似比赛.md",
+    "BAS-01": "foundations/分析总纲.md",
+    "BAS-02": "foundations/指标与比赛口径.md",
+    "CAS-01": "review/案例-同样观望不同原因.md",
+    "DAT-01": "data/赛前证据与数据缺口.md",
+    "DEC-01": "decision/判断等级与反证.md",
+    "DEC-02": "decision/独立判断.md",
+    "PRE-01": "forecast/全场大小分.md",
+    "PRE-02": "forecast/全场让分.md",
+    "REV-01": "review/复盘与经验审核.md"
+  },
+  "preview_routes": {
+    "total": [
+      "BAS-01",
+      "BAS-02",
+      "DAT-01",
+      "ANA-01",
+      "ANA-05",
+      "ANA-02",
+      "ANA-03",
+      "ANA-06",
+      "ANA-07",
+      "ANA-08",
+      "ANA-04",
+      "PRE-01",
+      "DEC-01"
+    ],
+    "spread": [
+      "BAS-01",
+      "BAS-02",
+      "DAT-01",
+      "ANA-01",
+      "ANA-05",
+      "ANA-02",
+      "ANA-03",
+      "ANA-06",
+      "ANA-07",
+      "ANA-08",
+      "ANA-04",
+      "PRE-02",
+      "DEC-01"
+    ]
+  },
+  "independent_routes": {
+    "total": ["BAS-01", "BAS-02", "DAT-01", "ANA-01", "ANA-02", "ANA-05", "ANA-03", "ANA-06", "ANA-07", "ANA-08", "ANA-04", "PRE-01", "DEC-02"],
+    "spread": ["BAS-01", "BAS-02", "DAT-01", "ANA-01", "ANA-02", "ANA-05", "ANA-03", "ANA-06", "ANA-07", "ANA-08", "ANA-04", "PRE-02", "DEC-02"]
+  },
+  "optional_topics": {
+    "ANA-05": ["player_role", "rotation_change"],
+    "ANA-06": ["tactical_matchup", "coaching_change"],
+    "ANA-07": ["competition_context", "motivation_claim"],
+    "ANA-08": ["head_to_head", "similar_games"]
+  },
+  "review_only": [
+    "REV-01",
+    "CAS-01"
+  ],
+  "published": []
+}

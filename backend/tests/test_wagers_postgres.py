@@ -7,9 +7,10 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -18,12 +19,15 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.core.config import BACKEND_ROOT, get_settings
 from app.db import session as db
 from app.main import create_app
+from app.models.forecast_daily_progress import DailyProgress
 from app.repositories import wagers as repo
+from app.services.forecast import daily_progress
+from app.services.forecast.daily_progress import reconcile
 from test_memory_store import schema_drift
 
 URL = os.environ.get("DOGHUNT_TEST_WAGERS_POSTGRES_URL")
@@ -87,7 +91,8 @@ class WagersPostgresTests(unittest.TestCase):
             # Results refresh scans every eligible prediction. Keep the disposable
             # archive independent for each case, including budget and slot rows.
             connection.execute(text("TRUNCATE wagers, wager_reconciliations, wager_reconciliation_requests, "
-                                    "games, analysis_runs, forecast_provider_budgets CASCADE"))
+                                    "games, analysis_runs, forecast_provider_budgets, forecast_daily_progress "
+                                    "CASCADE"))
         self.http = client()
         self.addCleanup(self.http.close)
 
@@ -486,7 +491,7 @@ class WagersPostgresTests(unittest.TestCase):
         self.assertEqual(self.http.get(BASE).json()['total'], 0)
 
     def test_0004_upgrade_rollback_and_schema(self):
-        self.assertEqual(db.check_database().revision, "0013")
+        self.assertEqual(db.check_database().revision, "0015")
         with db.get_engine().connect() as connection:
             self.assertEqual(schema_drift(connection), ([], {}))
             columns = {column["name"]: str(column["type"]) for column in inspect(connection).get_columns("wagers")}
@@ -504,8 +509,87 @@ class WagersPostgresTests(unittest.TestCase):
             self.assertEqual(self.http.get(BASE + "/games", params={"game_date": DAY}).status_code, 200)
         finally:
             command.upgrade(self.config, "head")
-        self.assertEqual(db.check_database().revision, "0013")
+        self.assertEqual(db.check_database().revision, "0015")
         self.assertEqual(self.http.get(BASE).json(), {"items": [], "total": 0})
+
+    def test_0014_daily_progress_migration_constraints_and_round_trip(self):
+        self.assertEqual(db.check_database().revision, "0015")
+        with db.get_engine().connect() as connection:
+            self.assertTrue(inspect(connection).has_table("forecast_daily_progress"))
+        command.downgrade(self.config, "0013")
+        try:
+            self.assertEqual(db.check_database().revision, "0013")
+            self.assertFalse(inspect(db.get_engine()).has_table("forecast_daily_progress"))
+        finally:
+            command.upgrade(self.config, "head")
+        self.assertEqual(db.check_database().revision, "0015")
+        now = datetime(2026, 12, 2, 4, 45, tzinfo=timezone.utc)
+        with db.session_scope() as session:
+            session.add(DailyProgress(id=1, active_day=date(2026, 12, 1),
+                                      closed_through=date(2026, 11, 30), updated_at=now,
+                                      detail={"source": "postgres-round-trip"}))
+        with db.session_scope() as session:
+            saved = session.get(DailyProgress, 1)
+            self.assertEqual((saved.active_day, saved.closed_through, saved.detail),
+                             (date(2026, 12, 1), date(2026, 11, 30),
+                              {"source": "postgres-round-trip"}))
+        with self.assertRaises(IntegrityError), db.session_scope() as session:
+            session.add(DailyProgress(id=2, active_day=None, closed_through=None,
+                                      updated_at=now, detail={}))
+        with self.assertRaises(IntegrityError), db.session_scope() as session:
+            session.get(DailyProgress, 1).active_day = date(2026, 11, 30)
+
+    def test_forecast_daily_progress_reconcile_waits_for_row_lock(self):
+        with db.session_scope() as session:
+            session.add(DailyProgress(id=1, active_day=date(2026, 12, 1), closed_through=date(2026, 11, 30),
+                                      updated_at=datetime(2026, 12, 2, 4, tzinfo=timezone.utc), detail={}))
+        stale = {
+            "provider": "BALLDONTLIE", "dates": ["2026-12-01"], "postponements": [],
+            "games": [
+                {"id": 9711, "date": "2026-12-01", "home": "Boston Celtics", "away": "New York Knicks",
+                 "status": "7:00 PM ET"},
+                {"id": 9712, "date": "2026-12-01", "home": "Chicago Bulls", "away": "Miami Heat",
+                 "status": "7:00 PM ET"},
+            ],
+            "fetched_at": "2026-12-02T04:29:59Z", "capture_completed_at": "2026-12-02T04:30:00Z",
+        }
+        now = datetime(2026, 12, 2, 5, tzinfo=timezone.utc)
+        writer = db.get_sessionmaker()()
+        try:
+            row = writer.get(DailyProgress, 1, with_for_update=True)
+            row.active_day, row.closed_through = date(2026, 12, 2), date(2026, 12, 1)
+            row.updated_at = now
+            writer.flush()
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(self.read_locked_progress, stale, now)
+                blocked = False
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and not future.done():
+                    with db.get_engine().connect() as connection:
+                        blocked = connection.scalar(text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                            "AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'"
+                        )) > 0
+                    if blocked:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(blocked, "the second reconciler must wait on the progress row lock")
+                writer.commit()
+                result = future.result(timeout=10)
+        finally:
+            writer.rollback()
+            writer.close()
+        self.assertEqual((result["phase"], result["active_day"], result["closed_through"],
+                          result["waiting_reason"]),
+                         ("active", "2026-12-02", "2026-12-01", "schedule_missing"))
+        with db.session_scope() as session:
+            saved = session.get(DailyProgress, 1)
+            self.assertEqual((saved.active_day, saved.closed_through), (date(2026, 12, 2), date(2026, 12, 1)))
+            self.assertEqual(daily_progress.read(session, now)["active_day"], "2026-12-02")
+
+    def read_locked_progress(self, schedule, now):
+        with db.session_scope() as session:
+            return reconcile(session, schedule, now)
 
     def test_0005_preserves_legacy_values_hash_and_nulls_across_round_trip(self):
         legacy_id, request_id = uuid4(), uuid4()

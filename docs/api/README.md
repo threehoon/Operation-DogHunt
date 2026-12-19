@@ -10,6 +10,9 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 
 | 服务 / 用途 | 方法与地址 | 地址由哪里决定 | 使用状态 |
 | --- | --- | --- | --- |
+| nba_data 球队代码 | `GET https://basketball-data.billmill.org/nba/stats/team_seasons/season={YYYY}/data.parquet` | [league_logs.py](../../backend/app/integrations/league_logs.py) 的 `ROOT`、`COLUMNS`、`download`。YYYY 为赛季结束年 | 每日学习的赛后补充资料开关启用后取用，按同场主客、比分或正分钟核对 |
+| nba_data 逐场技术统计 | `GET https://basketball-data.billmill.org/nba/stats/team_game_logs/season={YYYY}/data.parquet` | 同一固定根地址与赛季。仅使用常规赛计算效率 | 每日学习的赛后补充资料开关启用后取用，按同场主客、比分或正分钟核对 |
+| CBS Sports 上一场技术统计 | `GET https://www.cbssports.com/nba/gametracker/boxscore/NBA_{YYYYMMDD}_{AWAY}@{HOME}/` | [previous_box.py](../../backend/app/integrations/previous_box.py) 的 `ROOT`、`box_url` | 每日学习的赛后补充资料开关启用后取用，按同场主客、比分或正分钟核对 |
 | 聊天模型与后台默认模型 | `POST {API 根地址}/responses`、`POST {API 根地址}/chat/completions` 或 `POST {API 根地址}/messages` | [llm.py](../../backend/app/integrations/llm.py) 按协议拼接。聊天优先读取本机开发设置页启用的配置，否则使用环境变量或 `backend/.env` 的 `DOGHUNT_MODEL_BASE_URL` 与 `DOGHUNT_MODEL_PROTOCOL`，默认 `responses` | 聊天在用，功能块与后台记忆抽取继续使用各自接入的后台配置 |
 | 记忆嵌入（HTTP 备选） | `POST {DOGHUNT_EMBEDDING_HTTP_URL}/embeddings`（去除末尾 `/`；已有 `/embeddings` 不重复追加） | [embeddings.py](../../backend/app/integrations/embeddings.py)；默认无地址、不复用聊天凭证；单独的 `DOGHUNT_EMBEDDING_HTTP_API_KEY` 为可选 Bearer Key | 仅显式选择 `DOGHUNT_EMBEDDING_PROVIDER=http` 且启用召回才请求；会发送查询文字及配置允许的前文；本轮只做模拟验证 |
 | The Odds API：NBA 赛前让分、大小分 | `GET https://api.the-odds-api.com/v4/sports/basketball_nba/odds/` | [fetch_nba_odds.py](../../scripts/fetch_nba_odds.py) 的 `ENDPOINT`；后端通过 [integrations/odds.py](../../backend/app/integrations/odds.py) 复用 | 网页手动刷新和独立脚本在用 |
@@ -69,6 +72,11 @@ Base URL 是服务的基础地址，Endpoint 是最终请求的具体地址。�
 | `POST` | `http://127.0.0.1:5173/api/v1/predictions/spread-pilot/games/{event_id}/freeze` | 锁定一场，网页还要求保存清单；赛前合规判据与 CLI 共用。可选 `expected_sources` 对象（`odds_sha256` / `season_sha256`），用于拒绝页面加载后来源变化的锁定；保留空请求。不满足条件或重复锁定返回 422，写入失败 503 | 同上 |
 | `POST` | `http://127.0.0.1:5173/api/v1/predictions/spread-pilot/games/{event_id}/settle` | 用最新赛季快照的最终比分结算，返回 `settled` / `already_settled` / `pending`，等同 `pilot settle`。账本还不存在 422，写入失败 503 | 同上 |
 | `GET` | `http://127.0.0.1:5173/api/v1/predictions/calibration` | 按把握档位（高/中/低 × 让分、总分）统计样本、胜负走、命中率与平均误差：读本机聊天归档的分析卡与赛季最终比分，只读；样本不足或高档位没跑赢低档位时带 `warnings`；响应 `Cache-Control: no-store`，读取失败 503 | [后端路由](../../backend/app/api/routes/predictions.py) · [实现](../../backend/app/services/calibration.py) · [前端调用](../../frontend/src/api/calibration.ts) |
+| `GET` | `http://127.0.0.1:5173/api/v1/predictions/today` | 只读当前开放预测日：从迁移 0014 的 `forecast_daily_progress` 单例读取，返回赛程/盘口快照、各玩法规则结论、锁定状态、AI 复核、失败原因及 `progress`。可选 `day=YYYY-MM-DD` 仅允许当前开放日，非开放日返回 409、非法日期 422；尚无开放日返回 `phase=waiting`、`day:null`、`games:[]` 及等待原因/核实进度。只有全部官方终场赛果核实后才关闭并推进，过去未核实日期阻塞推进；不请求外部服务、不写现金账本 | [后端路由](../../backend/app/api/routes/predictions.py) · [实现](../../backend/app/services/forecast/daily_auto.py) · [进度核验](../../backend/app/services/forecast/daily_progress.py) · [前端调用](../../frontend/src/api/predictions.ts) |
+| `GET` | `http://127.0.0.1:5173/api/v1/predictions/status` | 每日自动预测状态：自动调度是否开启、当前开放/等待进度、最近刷新（自动/手动）、预算用量、运行/冷却/失败状态；只读 | 同上 |
+| `POST` | `http://127.0.0.1:5173/api/v1/predictions/refresh` | 手动刷新当前开放预测日：可能调用盘口/赛程取数并消耗额度，赛前窗口内可能触发 AI 复核并计入每日预算；默认关闭模型，仅规则结论。等待开放日时不会创建预测日或调用模型；返回完成或冷却/运行中等明确状态，不写现金账本 | 同上 |
+| `GET` | `http://127.0.0.1:5173/api/v1/predictions/history/days` | 只读列出已保存规则预测的美东比赛日摘要（日期倒序与场次数）；不取数、不调用模型、不修改调度进度或现金账本；响应 `Cache-Control: no-store`，数据库不可用 503 | [后端路由](../../backend/app/api/routes/predictions.py) · [实现](../../backend/app/services/forecast/daily_history.py) · [前端调用](../../frontend/src/api/predictions.ts) |
+| `GET` | `http://127.0.0.1:5173/api/v1/predictions/history?day=YYYY-MM-DD` | 按比赛日只读回看已保存的赛前规则结论与 AI 复核（当前有效修订、PRIMARY 专业协议）；缺 `day` 或格式非法返回 422，无保存记录返回 `games:[]` 与提示；不刷新、不重新生成、不改调度进度或现金账本；响应 `Cache-Control: no-store`，数据库不可用 503 | 同上 |
 | `GET` | `http://127.0.0.1:5173/api/v1/chat/usage` | 最近 50 次完成回答的延迟与成本：平均/最慢耗时、首字延迟、输入输出 token、各工具调用次数；配置了每百万 token 价格时折算成本；响应 `Cache-Control: no-store`，读取失败 503 | [后端路由](../../backend/app/api/routes/chat.py) · [聚合](../../backend/app/services/chat/usage.py) · [前端调用](../../frontend/src/api/chatUsage.ts) |
 | `POST` | `http://127.0.0.1:5173/api/v1/odds/refresh` | 请求新盘口并后台补充赛程、伤病、球队效率和整季比分；可能消耗额度 | 同上、[board.py](../../backend/app/services/odds/board.py) |
 | `GET` | `http://127.0.0.1:5173/api/v1/logs/traces` | 调用日志列表（Query：`days` 1–14、`kind`、`problems_only`、`q`、`cursor`、`limit`）；只读本机日志文件，只接受本机请求，这里的请求不记日志 | [logs.py](../../backend/app/api/routes/logs.py) |
@@ -143,3 +151,16 @@ Skill 是 AI 执行任务时遵循的维护流程，不是后台监听器。手�
 | 2026-11-15 | 新增调用日志两个只读接口与 `X-Trace-Id` 响应头 | 本机后端实测返回响应头，两个接口浏览器读取正常；没有新增或改动外部服务地址 |
 | 2026-11-15 | 本机文件补齐全部外部与内部 API 地址，Skill 要求两份清单同步 | 按用户补充要求合并查看入口，模型原有配置记录保留；未调用接口 |
 | 2026-11-15 | 建立统一清单、项目维护 Skill 和本机地址记录 | 核对 4 类外部服务、6 个业务接口和 2 个接口说明地址；静态核对，不调用供应商 |
+
+## 2026-12-19 每日学习接口增量
+
+下表按本机开发网页入口列出，Vite 转发到 BACKEND_PROXY_TARGET，默认 http://127.0.0.1:8000 。前两项走本机统计边界，历史查询走 v1。按源码和隔离测试核对，未检查日常部署或外部供应商。
+
+| 方法 | 完整地址 | 用途 |
+| --- | --- | --- |
+| GET | `http://127.0.0.1:5173/api/statistics/learning` | 每日报告、案例数量、7/30 天与全部趋势、两类试算与版本历史，statistics.learning_summary |
+| POST | `http://127.0.0.1:5173/api/statistics/learning/decision` | 本机同源 JSON 提交 id、version、action（approve/reject/withdraw）、actor、reason，statistics.learning_decision。证据或版本变化返回 409 |
+| GET | `http://127.0.0.1:5173/api/v1/predictions/history/days` | 已留档美东比赛日，predictions_history_days |
+| GET | `http://127.0.0.1:5173/api/v1/predictions/history?day=YYYY-MM-DD` | 已保存赛前判断和可选 review 赛后复盘，predictions_history |
+
+调用方为 frontend/src/api/learning.ts 与 predictions.ts。新增后台任务复用已有 BALLDONTLIE、CBS Sports、nba_data 与模型请求地址，均受独立配置限制，未新增外部域名。

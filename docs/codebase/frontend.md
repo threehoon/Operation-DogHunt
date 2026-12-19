@@ -2,6 +2,16 @@
 
 [返回父块](../../CODEBASE.md) · 同级：[3D 启动页与沙盘篮球比赛](frontend-game.md) · [调用日志](logs.md)
 
+## 每日学习（2026-12-19 增量，dev dc63753 加工作区）
+
+[LearningPanel](../../frontend/src/components/stats/evolution/LearningPanel.vue) 通过 [learning.ts](../../frontend/src/api/learning.ts) 加载全局学习报告、趋势、候选和审核历史，独立于实验室筛选。[GameReview](../../frontend/src/components/predictions/GameReview.vue) 在历史预测卡下展示加时比分、估分差与资料缺口。构建、组件和焦点检查通过，1440/390 像素已验收，审批使用模拟接口。 [验收与边界](../handoff/2026-12-19-每日自动复盘与持续学习.md)
+
+## 今日预测页（2026-12-19 增量，`dc63753` 加工作区）
+
+新增 `/predictions` 页面 [PredictionsView.vue](../../frontend/src/views/PredictionsView.vue)：默认展示后端持久化的当前开放预测日；顶部可切到「手动查看 · 只读」，按 `/api/v1/predictions/history/days` 列出的已保存美东比赛日选择日期并只读回看其赛程、规则结论与 AI 复核，不提供对过去日期回填、补跑或生成预测。当前页仍区分等待赛程核实（`phase=waiting`、`day=null`、空比赛）、规则结论未生成、已锁定、AI 复核未启用/未生成和失败原因，等待态显示进度与原因而非伪造比赛。顶部显示自动调度开关、最近刷新与预算用量。 [api/predictions.ts](../../frontend/src/api/predictions.ts) 调用 `/api/v1/predictions/today`、`/status` 与 `/refresh`。刷新按钮明确提示会取盘口、消耗额度，并在赛前窗口内可能调用模型而计入每日预算；页面不提供假装已生成或只读却写库的操作。历史查看按 `historyGameKey` 筛选比赛，请求带取消与前序响应屏蔽，换日、切回当前日或旧响应晚到时不互相覆盖；加载、空列表、失败原因与重试只在对应视图显示。[PredictionGameCard.vue](../../frontend/src/components/predictions/PredictionGameCard.vue) 与 [MarketDecision.vue](../../frontend/src/components/predictions/MarketDecision.vue) 按玩法展示让分/大小分及可折叠依据，已锁定快照在版本变更后仍优先展示。AI 复核若在接口刷新后于多条消息中返回，卡片按稳定消息/规则标识去重，避免同一结论重复渲染。
+
+入口：侧栏「今日预测」位于「比赛盘口」与「注单记录」之间，`StatusStrip` 显示当前位置，`CommandPalette` 可搜索进入；窄于 700 像素时使用底部标签栏（含今日预测共七个工位）。验证：`npm run type-check`、`check:components`、`check:focus`、`build` 通过；浏览器从 `/welcome` 进入 `/predictions`，在默认 544px 核对开放日 2026-12-19 的 4 场比赛、等待态、旧日期 409 恢复、无溢出且无控制台错误；另切「手动查看 · 只读」选择 2026-12-19 显示 4 场已保存记录后切回当前日，网络只新增历史 GET。未验手动单场筛选、空历史/错误界面与已生成 AI 卡片。配置默认关闭，当前 Docker 已开启自动调度；4 场均未终场，尚未产生真实赛后 AI 卡片。
+
 ## 个人账本与效果统计（2026-12-14，本机已部署）
 
 [综合概览](../../frontend/src/components/stats/OverviewActivity.vue)可查看待核对、个人已结算和 AI 自主或聊天判断。另有 AI 战绩、[个人战绩](../../frontend/src/components/stats/PersonalStatistics.vue)、人机对比、比赛复盘、系统进化。窄屏六个页签排成两行。刷新统计只查当前数据，[读取本机终场](../../frontend/src/components/stats/ScoreRefresh.vue)显式导入本机快照，列出新增、修订、撤回、未变、跳过和评分数量。

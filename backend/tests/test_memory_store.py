@@ -488,7 +488,7 @@ class MigrationTests(unittest.TestCase):
                 return set(inspect(db_session.get_engine()).get_table_names()) & MEMORY_TABLES
 
             command.upgrade(config, "head")
-            self.assertEqual(db_session.check_database().revision, "0013")
+            self.assertEqual(db_session.check_database().revision, "0015")
             self.assertEqual(tables(), MEMORY_TABLES)
             command.downgrade(config, "0002")
             self.assertEqual(db_session.check_database().revision, "0002")
@@ -497,7 +497,7 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(db_session.check_database().revision, "0001")
             self.assertEqual(tables(), set())
             command.upgrade(config, "head")
-            self.assertEqual(db_session.check_database().revision, "0013")
+            self.assertEqual(db_session.check_database().revision, "0015")
             self.assertEqual((root.level, root.handlers), (level, handlers))
             with db_session.get_engine().connect() as conn:
                 self.assertEqual(schema_drift(conn), ([], {}), "迁移出来的结构与模型不一致")

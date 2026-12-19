@@ -2,6 +2,24 @@
 
 [返回父块](../../CODEBASE.md)
 
+## 每日学习（2026-12-19 增量，dev dc63753 加工作区）
+
+[LearningJob](../../backend/app/services/forecast/learning/job.py) 由 main.lifespan 独立调度，配置默认关闭，日常 Docker 已开启。cases.refresh 保存 60 分钟档误差，按赛程、已知比赛和登记档位核实日报完整性。已完赛但未登记的比赛计为漏记，该日从试算、审批复算和生效证据中排除。reflection.reflect 每个美东比赛日及每个调用自然日最多一次。缺供应商单价时，成功正文和返回的 token 用量按 `unknown_provider_price` 保存，实付金额留空。调用次数可约束，实际费用上限无法由配置验证。pregame.prepare 在 worker.tick 锁定前试算或应用已核准版本。GET /api/statistics/learning 与 POST /api/statistics/learning/decision 复用本机统计限制。修复已在工作区离线验证，日常 Docker 待上线核对。[验收与边界](../handoff/2026-12-19-今日预测与赛后学习缺陷修复.md)
+
+## 今日自动预测（2026-12-19 增量，`dc63753` 加工作区）
+
+工作区保留开放日已见的比赛 ID、最少场数和快照时间。后续快照漏场或比已见资料更旧时，结日继续等待。明确取消、延期、同一比赛 ID 被移至未来日期时可以核销原比赛日。自动更新盘口成功后重新读取输入，赛程变化时重新核定开放日，仍开放原日时用新盘口在本轮重试。证据写入既有 JSON 字段。[修复与复审](../handoff/2026-12-19-今日预测与赛后学习缺陷修复.md)
+
+[`services/forecast/daily_auto.py`](../../backend/app/services/forecast/daily_auto.py) 与 [`services/forecast/daily_progress.py`](../../backend/app/services/forecast/daily_progress.py) 提供每日自动调度、单一开放预测日和今日预测服务，默认关闭：`forecast_daily_auto=false` 不启动后台任务，只返回规则结论。配置新增 `forecast_daily_auto`、`forecast_daily_max_calls`（默认 20，1–10000）、`forecast_daily_max_cost`（默认 10，>0–100000）、`forecast_daily_currency`（默认 CNY）、`forecast_daily_approval_ref`（默认空）、`forecast_daily_interval_seconds`（默认 25，5–300）与 `forecast_daily_workers`（默认 2，1–3）。AI 复核仅在自动开关开启、批准号非空且单价为正时启用，并按每日次数/金额、赛前窗口和并发约束调用；否则只展示规则结论。调度不写现金账本，关停时取消循环并等待在途任务/模型收尾。
+
+[`migrations/versions/0014_daily_prediction_progress.py`](../../backend/migrations/versions/0014_daily_prediction_progress.py) 与 [`models/forecast_daily_progress.py`](../../backend/app/models/forecast_daily_progress.py) 新增持久化单例表 `forecast_daily_progress`（`id=1` 约束），保存唯一开放日 `active_day`、已核实关闭到的日期 `closed_through`、更新时刻与最近评估详情。只有官方终场状态（`final` / `final/NOT` 且为非负整数比分、总分大于 0 且不平；或 `canceled` / `cancelled`）才可核销比赛，还必须满足全部比赛已终场且赛程完成时刻落在该日开始至当前时刻之间。过去比赛日结果未全部核实会返回 `past_day_unverified` 并阻塞推进，不跳过、不回填已结束日期；全部核实后才按顺序前进，没有下一可玩日返回 `next_day_unknown`。`reconcile` 在事务内对单例行 `FOR UPDATE` 加锁，避免并发工作进程重复推进或回退；`read` 只读取已提交结果，不发新预测、不改指针。
+
+路由新增 `GET /api/v1/predictions/today`、`GET /api/v1/predictions/status` 与 `POST /api/v1/predictions/refresh`。今日接口读取持久化的当前开放日，逐场返回玩法结论、锁定状态、AI 复核与失败原因；已锁定快照即使后续版本参数变更仍优先展示。只有开放日返回比赛，尚无开放日时返回 `phase=waiting`、`day=null`、空比赛及等待原因/进度；显式传 `day=YYYY-MM-DD` 且不是当前开放日返回 409，非法日期 422。自动刷新仅在当日取数窗口与预算/调用限制内运行；手动刷新返回冷却/冲突等明确状态，不覆盖上次成功结果。提示词为 `backend/app/prompts/forecast/daily_analyst_v1.md`（独立于聊天提示词锁）。
+
+同一工作区另新增只读手动历史接口 `GET /api/v1/predictions/history/days` 与 `GET /api/v1/predictions/history?day=YYYY-MM-DD`，实现见 [`services/forecast/daily_history.py`](../../backend/app/services/forecast/daily_history.py)。它只从已保存的每日预测投影比赛日列表和历史赛前规则结论/AI 复核，不按当前时钟或配置补跑；读取会话在 PostgreSQL 使用只读事务、在 SQLite 使用 `query_only`。缺 `day` 或格式非法返回 422，无记录返回空 `games` 与提示，数据库不可用返回 503；HTTP 都带 `no-store`，不取盘口/赛程、不调用模型，也不写预测记录、调度进度或现金账本。
+
+完整后端离线复测与真实 PostgreSQL 验收结果见最新交接。新增覆盖 0014、0015 升降级、约束、并发对账行锁与等待态；学习专项 `test_forecast_learning.py` 10 项、`test_pregame_reports.py` 16 项通过。当前 Docker 的 `/api/v1/health/storage` 返回数据库 revision `0015`，自动调度 `enabled=true/running=true`。真实赛后取数、技术统计补查和模型 `usage` 仍待首个终场日核对。
+
 ## 日常预测协议（2026-12-14，日常版已部署，自动采样未开启）
 
 [本机程序采样](../../backend/app/services/forecast/local_day.py)按美东日期执行一次，也可显式指定 `--watch` 每 30 秒读一次已有资料，到该日结束为止。没有安装定时任务，不请求行情或真实模型。[调度](../../backend/app/services/forecast/worker.py)对正在等回答的时点持有 PostgreSQL 独立事务锁，清理跳过占用项，事务结束或断开时释放。支持保留迟到回答，不给迟到回答补分，不把已结束档位改回待办。

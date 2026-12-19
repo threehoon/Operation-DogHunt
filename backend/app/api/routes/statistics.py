@@ -1,6 +1,7 @@
-"""Read-only personal statistics. No schedule, model or laboratory requests."""
+"""Local statistics reads and explicit calibration review decisions."""
 
-from typing import Annotated
+from typing import Annotated, Literal
+from pydantic import BaseModel, ConfigDict, Field
 
 from fastapi import APIRouter, Depends, Query, Request
 
@@ -8,6 +9,7 @@ from app.api.routes.wagers import WagerRoute
 from app.api.statistics_types import Overview, Period, SampleQuery, Samples
 from app.api.wager_boundary import STATISTICS_PREFIX
 from app.services import personal_statistics
+from app.services.forecast.learning import approval, dashboard
 from app.services.wagers import WagerError
 
 
@@ -30,3 +32,22 @@ def overview(query: Annotated[Period, Query()]) -> Overview:
 @router.get("/samples")
 def samples(query: Annotated[SampleQuery, Query()]) -> Samples:
     return personal_statistics.samples(query)
+
+
+class LearningDecision(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    id: str = Field(pattern=r'^[a-f0-9]{64}$')
+    version: str = Field(pattern=r'^[a-f0-9]{64}$')
+    action: Literal['approve','reject','withdraw']
+    actor: str = Field(min_length=1,max_length=60)
+    reason: str = Field(min_length=1,max_length=240)
+
+
+@router.get('/learning')
+def learning_summary():
+    return dashboard.read()
+
+
+@router.post('/learning/decision')
+def learning_decision(data: LearningDecision):
+    return approval.decide(data.id,data.action,data.actor,data.reason,data.version)

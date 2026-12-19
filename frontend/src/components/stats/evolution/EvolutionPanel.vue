@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import LearningPanel from './LearningPanel.vue'
 import { onBeforeUnmount, ref, shallowRef } from 'vue'
 import { getEvolution, getReleases, phases, releaseActions, type Bundle } from '@/api/evolution'
 import { journalActions } from '@/api/candidates'
@@ -40,6 +41,7 @@ function describe(b: Bundle) {
 
 <template>
   <div class="evolution num">
+    <LearningPanel />
     <section aria-label="策略实验室研究报告" :aria-busy="loading">
       <header>
         <h2 class="section-title">策略实验室研究报告</h2>
@@ -48,7 +50,7 @@ function describe(b: Bundle) {
       <p v-if="loading" role="status">正在读取本机报告…</p>
       <p v-else-if="error" class="alert alert--bad" role="alert">研究报告不可用。{{ error }}</p>
       <template v-else-if="report">
-        <p role="status">正式策略保留 V2。研究协议 {{ report.protocol }} · {{ report.book }} · 前瞻主档赛前 {{ report.offset_minutes }} 分钟。研究结果不计入正式战绩。</p>
+        <p role="status">实验室对照保留 V2。研究协议 {{ report.protocol }} · {{ report.book }} · 前瞻主档赛前 {{ report.offset_minutes }} 分钟。研究结果不计入正式战绩。</p>
         <div class="panel panel-pad">
           <h3>前瞻样本门槛 · 美东比赛日</h3>
           <dl>

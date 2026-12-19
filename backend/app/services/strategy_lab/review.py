@@ -143,6 +143,9 @@ def _check_validation(candidate, evidence, recorded):
 
 
 def require_evidence(candidate, evidence, at):
+    if candidate.get('key') == 'daily_calibration_v1':
+        from app.services.forecast.learning.approval import verify_archive
+        return verify_archive(candidate, evidence, at)
     from .review_evidence import proof
     try:
         digest = proof(evidence, at, kind=candidate['key'], rotation=candidate['key'] == 'rotation_veto' or bool(evidence.get('rotation_veto')))
@@ -283,7 +286,9 @@ class Journal:
                 if batch.digest(previous[0]['payload']) != batch.digest(payload):
                     raise ValueError('hypothesis ID does not match frozen proposal')
                 return False
-            if action != 'propose' and human is not True:
+            daily_verification = (action == 'verify' and actor == 'daily-archive-verifier' and previous
+                                  and previous[0]['payload'].get('key') == 'daily_calibration_v1')
+            if action != 'propose' and human is not True and not daily_verification:
                 raise ValueError('a named human operator is required')
             _check_transition(previous, action, hypothesis, actor, payload, time)
             if action == 'verify':

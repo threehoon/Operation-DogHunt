@@ -30,6 +30,8 @@ from app.db.session import check_database, dispose_engine, register_database_sec
 from app.integrations.embeddings import EmbeddingUnavailable, get_embedder
 from app.integrations.vectorstore import close_vector_store, get_vector_store, register_vectorstore_secrets
 from app.services.memory.recall import recall_memory
+from app.tasks.forecast_daily import ForecastDailyJob
+from app.services.forecast.learning.job import LearningJob
 from app.tasks.memory_jobs import MemoryJobs
 
 logger = logging.getLogger(__name__)
@@ -128,13 +130,21 @@ async def lifespan(application: FastAPI):
     applog.configure_files()
     jobs = MemoryJobs(get_settings())
     application.state.memory_jobs = jobs
+    daily = ForecastDailyJob(get_settings())
+    learning = LearningJob(get_settings())
+    application.state.forecast_daily_job = daily
     try:
         await _startup_database_check()
         await _startup_vector_check()
         await _startup_embedding_warmup()
         jobs.start()
+        daily.start()
+        learning.start()
         yield
     finally:
+        await learning.close()
+        await daily.close()
+        application.state.forecast_daily_job = None
         await jobs.close()
         application.state.memory_jobs = None
         dispose_engine()

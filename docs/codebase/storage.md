@@ -2,6 +2,41 @@
 
 [返回父块](../../CODEBASE.md) · [后端模块](backend.md)
 
+## 每日学习（2026-12-19 增量，dev dc63753 加工作区）
+
+[0015](../../backend/migrations/versions/0015_forecast_learning.py) 接续 0014，新增 learning_cases、learning_days、learning_calibrations 三表。赛前试算存在原分析快照，审核事件复用既有研究审核簿。[Dockerfile](../../deploy/backend.Dockerfile) 包含 research 依赖。隔离 PostgreSQL 44 项与独立 330 场模拟通过，日常 Docker 已升级到 revision `0015`。 [验收与边界](../handoff/2026-12-19-每日自动复盘与持续学习.md)
+
+2026-12-14 本机日常 Docker 由 `0004` 升至 `0013`，原 PostgreSQL 容器及数据卷未换。旧整库恢复比对 9 张表，升级后 8 张原业务表内容一致。新整库再次独立恢复，27 张表逐表一致。本机启用聊天归档，`data/strategy_lab/review.sqlite3` 是单独的空审核簿，试点采用带时间的独立只读副本。这两项文件不包含在 PostgreSQL 备份中。备份位置及恢复边界见[本机验收](../handoff/2026-12-14-效果统计修复与验收.md)。
+
+2026-12-11 依据 `dev` 的 `c5bba25` 及本次工作区改动核对。日常运行组名为 **doghunt**，网页、FastAPI、PostgreSQL 17 一起启停。[使用说明](../../deploy/README.md)
+
+2026-12-12 增量核对 `dev` 的 `6ebf937` 加工作区改动。日常组保留原 PostgreSQL 容器与 `doghunt_pgvector_data`，前后端更新后启动迁移至 `0004`。`scripts/check_storage.py` 全通过，注单列表 HTTP 200，pgvector 正常。升级前整库备份在隔离库成功恢复并演练迁移。[注单上线交接](../handoff/2026-12-12-注单布局修复与本机上线.md)
+
+| 入口 | 职责 |
+| --- | --- |
+| [Compose](../../deploy/compose.local.yml)、[网页入口](../../deploy/nginx.conf) | 只发布回环网页端口。前端和 API 同源，通过共享 Unix socket 转发至后端。后端在容器网络内登录 postgres。|
+| [记忆迁移 0003](../../backend/migrations/versions/0003_memory_vectors.py) | 保留五张业务表，在 PostgreSQL 中启用 vector 并建立带原记录外键的两张 vector(1024) 派生表。SQLite 离线测试沿用假向量存储。|
+| [注单迁移 0004](../../backend/migrations/versions/0004_wagers.py) | 在 `0003` 之后建立 `wagers`，保存比赛快照、实际录入内容和结算状态。唯一 `client_request_id` 防重，`revision` 用于并发订正。|
+| [核对迁移 0005](../../backend/migrations/versions/0005_wager_reconciliation.py) | 在旧注单上增 8 个可空字段，追加 `wager_reconciliation_requests` 和 `wager_reconciliations`；由外键指向当前核对版本。早期在隔离 PostgreSQL 验证 0004 ↔ 0005，旧记录和请求键保留。本机缺 pgvector，从真实 0002 标记 0003，不含向量迁移。降级会丢弃核对历史和新增字段；须先备份并验证可恢复，不是日常回退命令。 |
+| [档案迁移 0006](../../backend/migrations/versions/0006_forecast.py) | 比赛别名与修订、轮次快照、程序和模型判断、独立参考、终场及评分。除比赛当前版本指针外，档案按版本追加。来源冲突拒绝合并。 |
+| [账本迁移 0007](../../backend/migrations/versions/0007_bankroll.py) | `bankroll_events` 保存阈值、开关与转账，默认空且停用。新增迁移只在隔离库演练，临时 PostgreSQL `--wagers` 24 项通过，含退至 0003 再升级。降级会丢失新表，应先停写并验证备份能恢复。 |
+| [对比规则迁移 0010](../../backend/migrations/versions/0010_comparison.py) | `comparison_rules` 保存本人对标准全场含加时、无提前结算的确认和撤回，以注单版本为准。历史注单默认未知。临时 PG 30/30，SQLite 迁移往返通过。 |
+| [单场复盘迁移 0011](../../backend/migrations/versions/0011_forecast_notes.py) | `reviews` 按比赛、赛程修订、玩法连续保留草稿与人工确认。快照、证据编号与备注分开，PostgreSQL 禁止更新与删除。临时 PG 34 项和 SQLite 升降级通过。 |
+| [撤回迁移 0013](../../backend/migrations/versions/0013_result_withdrawals.py) | `result_withdrawals` 引用比赛、赛程修订与赛果版本，保留观察时刻和原因。已有撤回时拒绝直接降级，避免旧比分复活。 |
+| [每日预测进度迁移 0014](../../backend/migrations/versions/0014_daily_prediction_progress.py) | 新建单例表 `forecast_daily_progress`（`id=1` 约束），持久化唯一开放比赛日、已核实关闭水位、最近核对时刻与评估详情。`reconcile` 只在全部官方终场证据齐全后推进并锁行；等待或未核实不回填过去日期。降级只删除该表；真实 PostgreSQL 升降级和行锁并发已验证。 |
+| [每日预测进度迁移 0014](../../backend/migrations/versions/0014_daily_prediction_progress.py) | 新建单例表 `forecast_daily_progress`（`id=1` 约束），持久化唯一开放比赛日、已核实关闭水位、最近核对时刻与评估详情。`reconcile` 只在全部官方终场证据齐全后推进并锁行；等待或未核实不回填过去日期。降级只删除该表；真实 PostgreSQL 升降级和行锁并发已验证。 |
+| [采集时间迁移 0012](../../backend/migrations/versions/0012_schedule_watermark.py) | `games` 分别保存最近赛程和有效终场采集时间。只按已有赛程修订、分析时点和赛果回填。旧库未保留的重复观察无法恢复。降级删除两列，保留历史修订。 |
+| [模型预算迁移 0009](../../backend/migrations/versions/0009_forecast_budget.py) | 供应商授权、任务授权及预扣核销三表，初始无授权。时点唯一，PG 仅允许停用和首次核销。早期临时 PG 29/29。 |
+| [日常计划迁移 0008](../../backend/migrations/versions/0008_slots.py) | `analysis_slots` 以比赛修订、协议、时点、引擎与版本组唯一。PG 触发器阻止改写登记、冻结输入和完成记录。临时 PostgreSQL 25 项通过，包括双轨分开、迟到及拒绝改写。 |
+| [pgvector 适配](../../backend/app/integrations/pgvector_store.py) | 与原行按 ID 和内容哈希关联，按当前模型、有效状态、忘记标记、有效期及查询范围筛选，精确排序。分数为 1 减余弦距离。|
+| [索引维护](../../backend/app/services/memory/maintenance.py) | 现有 BGE-M3 编码标题和正文或分类摘要。向量写入与索引标记同事务。迁移用 rebuild --preserve-records，不整理到期条目、不刷新分类摘要。日常维护保留旧行为。|
+| [启动](../../backend/app/main.py)、[健康接口](../../backend/app/api/routes/health.py) | Docker 记忆读取默认 on，启动时试运行完整只读检索，日常每次最多等 3 秒。存储健康报告 database、vector、embedding。旧 Milvus 适配保留给单独显式配置的环境。|
+| [日常命令](../../Makefile)、[检查](../../scripts/check_storage.py) | storage-up 构建并启动，storage-down 停止并保留容器，storage-check 检查容器、端口、数据库和网页的存储就绪结果。|
+
+`doghunt_pgvector_data` 保存 PostgreSQL 数据，包括手动注单。`data/` 绑定至后端的 `/opt/doghunt/data`，存放盘口和赛程快照、全场让分试点 SQLite、归档和模型权重。试点 SQLite 记录不会导入 `wagers`。日常原库有 5 条分类、0 条笔记。恢复后对六张原表和三个序列做全量比较，重建后再次核对五条分类的业务字段，均相同。
+
+真实 pgvector 集成 7 项通过；固定样例在默认检索模式命中 10/10，一个无关对照超过原阈值。三次整组重启后共九次网页检索全部首位命中。真实网页聊天也验证了同一轮的首位编号和模型回复。Milvus、etcd、MinIO 旧容器已移除，原卷与备份保留。原日常数据库没有可用于聊天验收的旧笔记。[本轮验收](../handoff/2026-12-11-长期记忆整库迁移与Docker验收.md)
+
 2026-12-14 本机日常 Docker 由 `0004` 升至 `0013`，原 PostgreSQL 容器及数据卷未换。旧整库恢复比对 9 张表，升级后 8 张原业务表内容一致。新整库再次独立恢复，27 张表逐表一致。本机启用聊天归档，`data/strategy_lab/review.sqlite3` 是单独的空审核簿，试点采用带时间的独立只读副本。这两项文件不包含在 PostgreSQL 备份中。备份位置及恢复边界见[本机验收](../handoff/2026-12-14-效果统计修复与验收.md)。
 
 2026-12-11 依据 `dev` 的 `c5bba25` 及本次工作区改动核对。日常运行组名为 **doghunt**，网页、FastAPI、PostgreSQL 17 一起启停。[使用说明](../../deploy/README.md)

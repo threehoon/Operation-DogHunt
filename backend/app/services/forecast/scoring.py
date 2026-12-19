@@ -188,7 +188,10 @@ def _withdraw(session: Session, row: dict, report: RefreshReport) -> None:
 
 
 def refresh_results() -> RefreshReport:
-    snapshot = load_schedule()
+    return import_results(load_schedule())
+
+
+def import_results(snapshot: dict) -> RefreshReport:
     report = RefreshReport(captured_at=_snapshot_time(snapshot))
     # Check unique IDs AND matchups before filtering out non-finals. A second
     # in-progress game cannot be silently discarded to force a unique match.

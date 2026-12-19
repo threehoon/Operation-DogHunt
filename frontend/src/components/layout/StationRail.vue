@@ -1,12 +1,43 @@
 <script setup lang="ts">
-// 侧边导航：六个工位的入口，样式与启动页的模块菜单一脉相承；窄屏时变成底部的一排标签。
+// 侧边导航：沿用启动页的模块入口，并在一号工位的盘口之后挂上「今日预测」；窄屏时变成底部的一排标签。
 import { useRoute } from 'vue-router'
 import StationIcon from '@/components/common/StationIcon.vue'
 import { STARTUP_MODULES } from '@/startup/modules'
+import type { StationId } from '@/startup/scene/stations'
+
+interface RailItem {
+  id: StationId | 'predictions'
+  label: string
+  /** 底部窄栏只给四个字以内的短名。 */
+  shortLabel: string
+  route: string
+  place: string
+  mark?: string
+  planned?: boolean
+}
 
 const emit = defineEmits<{ palette: [] }>()
 const route = useRoute()
 const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+
+const predictionsItem: RailItem = {
+  id: 'predictions',
+  label: '今日预测',
+  shortLabel: '今日预测',
+  route: '/predictions',
+  place: '一号工位',
+}
+const shortLabels: Record<StationId, string> = {
+  assistant: 'AI 助手',
+  matches: '比赛盘口',
+  records: '注单记录',
+  statistics: '效果统计',
+  memory: '长期记忆',
+  settings: '设置',
+}
+const railItems: RailItem[] = STARTUP_MODULES.flatMap((item) => item.id === 'matches'
+  ? [{ ...item, shortLabel: shortLabels[item.id] }, predictionsItem]
+  : [{ ...item, shortLabel: shortLabels[item.id] }])
 </script>
 
 <template>
@@ -20,7 +51,7 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform)
     <p class="rail-heading">工位</p>
     <nav aria-label="主导航">
       <RouterLink
-        v-for="item in STARTUP_MODULES"
+        v-for="item in railItems"
         :key="item.id"
         :to="item.route"
         class="station"
@@ -30,11 +61,11 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform)
       >
         <StationIcon :id="item.id" />
         <span class="station-text">
-          <span class="station-label">{{ item.label }}</span>
+          <span class="station-label"><span class="station-label-wide">{{ item.label }}</span><span class="station-label-short" aria-hidden="true">{{ item.shortLabel }}</span></span>
           <span class="station-place">{{ item.place }}</span>
         </span>
         <span v-if="item.planned" class="station-tag">预览</span>
-        <span v-else class="station-mark" aria-hidden="true">{{ item.mark }}</span>
+        <span v-else-if="item.mark" class="station-mark" aria-hidden="true">{{ item.mark }}</span>
       </RouterLink>
     </nav>
     <div class="rail-foot">
@@ -79,6 +110,7 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform)
 .station.active .station-icon { color: var(--cyan); }
 .station-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.4; }
 .station-label { font-size: 14px; letter-spacing: .06em; white-space: nowrap; }
+.station-label-short { display: none; }
 .station-place { font-size: 11px; letter-spacing: .1em; color: var(--text-3); }
 .station-mark { margin-left: auto; font-family: var(--font-num); font-size: 12px; letter-spacing: .04em; font-variant-numeric: tabular-nums; color: var(--text-3); }
 .station.active .station-mark { color: var(--cyan); }
@@ -112,6 +144,8 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform)
   .rail { position: fixed; inset: auto 0 0 0; z-index: 40; flex-direction: row; width: auto; height: auto; padding: 0 4px env(safe-area-inset-bottom, 0px); border-top: 1px solid var(--line-2); border-right: 0; background: rgba(5, 8, 11, .96); }
   .brand, .rail-foot { display: none; }
   nav { display: flex; flex: 1; margin: 0; }
+  .station-label-wide { display: none; }
+  .station-label-short { display: inline; }
   .station, .station:hover, .station.active { flex: 1; flex-direction: column; gap: 3px; min-width: 0; margin: 0; padding: 9px 0 7px; border-top: 1px solid transparent; border-left: 0; background: none; box-shadow: none; }
   .station.active { border-top-color: var(--cyan); background: var(--cyan-soft); }
   .station-text { display: flex; }

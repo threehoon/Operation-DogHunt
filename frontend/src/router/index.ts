@@ -18,6 +18,7 @@ const router = createRouter({
     { path: '/', name: 'chat', component: ChatView, meta: { title: 'NBA 助手' } },
     { path: '/welcome', name: 'startup', component: StartupView, meta: { fullscreen: true, title: '指挥室' } },
     { path: '/matches', name: 'matches', component: () => import('@/views/MatchesView.vue'), meta: { title: '比赛与盘口' } },
+    { path: '/predictions', name: 'predictions', component: () => import('@/views/PredictionsView.vue'), meta: { title: '今日预测' } },
     { path: '/records', name: 'records', component: () => import('@/views/RecordsView.vue'), meta: { title: '注单记录' } },
     { path: '/records/spread-pilot', name: 'records-spread-pilot', component: () => import('@/views/SpreadPilotView.vue'), meta: { title: '全场让分试点' } },
     { path: '/statistics', name: 'statistics', component: () => import('@/views/StatisticsView.vue'), meta: { title: '效果统计' } },

@@ -20,7 +20,7 @@ def _clock():
     return datetime.now(UTC)
 
 
-def tick(day: str, snapshots: dict, *, versions: dict, model_offsets: tuple[int, ...] = (), clock=_clock) -> dict:
+def tick(day: str, snapshots: dict, *, versions: dict, model_offsets: tuple[int, ...] = (), clock=_clock, learning=False) -> dict:
     """Register the slate and run due program tracks from already available local inputs.
 
     The caller polls again for incomplete sources within a window. No polling or
@@ -44,6 +44,15 @@ def tick(day: str, snapshots: dict, *, versions: dict, model_offsets: tuple[int,
             if program.state == 'pending':
                 if not program.staged_at:
                     capture = protocol.capture(game, offset, now, snapshots)
+                    if learning and offset == protocol.PRIMARY and capture['state'] == 'locked':
+                        from .learning import pregame
+                        from copy import deepcopy
+                        trial = deepcopy(capture)
+                        try:
+                            pregame.prepare(session, trial, game, now)
+                            capture = trial
+                        except Exception as exc:
+                            pregame.log.warning('learning skipped %s', type(exc).__name__)
                     end = archive._utc(clock())
                     if capture['state'] == 'missing' and end < program.deadline:
                         missing.append((program_id, capture['reason']))

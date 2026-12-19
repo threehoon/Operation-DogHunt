@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// 六个模块各自的线条图标，画的是它在指挥室里对应的东西：战术桌、盘口屏、记录、曲线、机柜、控制面板。
+// 各模块的线条图标：战术桌、盘口屏、预测镜、记录、曲线、机柜、控制面板。
 import type { StationId } from '@/startup/scene/stations'
 
-defineProps<{ id: StationId }>()
+defineProps<{ id: StationId | 'predictions' }>()
 </script>
 
 <template>
@@ -15,6 +15,10 @@ defineProps<{ id: StationId }>()
     <template v-else-if="id === 'matches'">
       <rect x="3" y="4" width="18" height="13" rx="1.5" />
       <path d="M8 20.5h8M12 17v3.5M7 9.5h4M7 12.5h2.5M14.5 9l2 2-2 2" />
+    </template>
+    <template v-else-if="id === 'predictions'">
+      <circle cx="10.5" cy="10.5" r="6" />
+      <path d="M15 15l5 5M7.5 11.5l2-2.5 2 1.6 2-3.1M11.5 7.5h2.2v2.2" />
     </template>
     <template v-else-if="id === 'records'">
       <path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z" />
