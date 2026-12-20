@@ -6,6 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import get_settings
 from app.models.learning import Calibration, LearningDay
 from app.services.forecast import archive, daily_history, protocol
+from app.services.model_settings import ModelSettingsError, chat_settings
 from app.services.strategy_lab import review
 from app.services.wagers import WagerError
 from . import approval, cases, experiments
@@ -35,7 +36,16 @@ def summary(session, settings):
                           effective=settings.forecast_learning and e.state=='active' and approval.effective(session,e),
                           title=e.proposal['statement'],support=e.proposal['support'],counter=e.proposal['counterexamples'],
                           stages=e.stages,history=e.history))
-    return dict(enabled=settings.forecast_learning,fetch=settings.forecast_learning_fetch,
+    ai_block = None
+    if settings.forecast_learning_ai and not settings.forecast_learning_approval_ref.strip():
+        ai_block = '未设置授权，暂停 AI 总结。数字复盘照常运行。'
+    elif settings.forecast_learning_ai:
+        try:
+            if not chat_settings(settings).model_configured:
+                ai_block = '聊天模型尚未配置，暂停 AI 总结。数字复盘照常运行。'
+        except (ModelSettingsError, OSError, ValueError, KeyError, TypeError):
+            ai_block = '聊天模型配置无法读取，暂停 AI 总结。数字复盘照常运行。'
+    return dict(ai_block=ai_block, enabled=settings.forecast_learning,fetch=settings.forecast_learning_fetch,
                 ai=settings.forecast_learning_ai, journal=journal, reports=reports, experiments=items,
                 trend=trend, total=sum(r['finals'] for r in reports),today=str(today))
 

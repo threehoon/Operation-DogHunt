@@ -140,6 +140,9 @@ class EvaluationTests(unittest.TestCase):
                          (1, 1, 1, 1, 1))
         self.assertEqual((s['scored_pairs'], s['first']['wins'], s['final']['losses']), (1, 1, 1))
         self.assertEqual(group['leans']['losses'], 1)
+        self.assertEqual(group['simulation']['lean'], dict(settled=1, net=-1, roi=-1))
+        self.assertIsNone(group['simulation']['recommend']['net'])
+        self.assertEqual(group['samples'][0]['decimal_price'], 1.92)
         self.assertIsNone(group['recommendations']['hit_rate'])
         self.assertEqual(group['samples'][0]['prediction_id'], b)
         self.assertEqual(self.group(phase='reference')['samples'][0]['prediction_id'], a)
@@ -150,6 +153,7 @@ class EvaluationTests(unittest.TestCase):
         current = self.group()
         self.assertEqual(current['samples'][0]['result_revision'], 2)
         self.assertEqual(current['leans']['wins'], 1)
+        self.assertEqual(current['simulation']['lean'], dict(settled=1, net=0.92, roi=0.92))
         self.assertEqual(current['stability']['first']['losses'], 1)
 
     def test_final_pass_cannot_revert_after_filter_and_no_synthetic_estimate(self):
@@ -182,6 +186,7 @@ class EvaluationTests(unittest.TestCase):
         score()
         first = self.group(phase='first')
         self.assertEqual(first['recommendations']['pushes'], 1)
+        self.assertEqual(first['simulation']['recommend'], dict(settled=1, net=0, roi=0))
         self.assertIsNone(first['recommendations']['hit_rate'])
         self.assertIsNone(first['calibration'][-1]['lower'])
         final = self.group()

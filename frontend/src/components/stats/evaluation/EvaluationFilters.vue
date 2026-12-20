@@ -28,7 +28,7 @@ function apply() {
 </script>
 
 <template>
-  <search>
+  <div role="search">
     <form action="/statistics" aria-label="筛选 AI 战绩" @submit.prevent="apply">
       <label>来源<select v-model="draft.source" name="source" class="select" @change="sourceChanged"><option value="daily">自主分析</option><option value="chat">聊天分析</option></select></label>
       <label>时点<select v-model="draft.phase" name="phase" class="select" @change="draft.version = ''"><option v-for="(name, k) in draft.source === 'chat' ? chat : daily" :key="k" :value="k">{{ name }}</option></select></label>
@@ -48,7 +48,7 @@ function apply() {
       <button type="submit" class="btn">应用筛选</button>
       <RouterLink to="/statistics?tab=ai" class="btn">重置筛选</RouterLink>
     </form>
-  </search>
+  </div>
 </template>
 
 <style scoped>

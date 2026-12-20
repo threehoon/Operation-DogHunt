@@ -172,7 +172,7 @@ def market_quote(m, key, game, end, at, out):
         OddsOutcome(selection=r['name'], point=r['point'], price=r['price']) for r in rows])
 
 
-def odds_input(rec, game, at, end, window_start, evidence):
+def odds_input(rec, game, at, end, window_start, evidence, *, require_fanduel=True):
     require(rec.get('sport') == 'basketball_nba' and rec.get('region') == 'us' and
             set(rec['markets']) == set(MARKETS) and rec.get('odds_format', 'decimal') == 'decimal', 'wrong_board')
     events = rec['raw_events']
@@ -214,13 +214,14 @@ def odds_input(rec, game, at, end, window_start, evidence):
         for k in MARKETS:
             fixed.setdefault(k, {'reason': 'absent_market', 'outcomes': [], 'updated_at': None, 'age_seconds': None})
     require(window_start <= end, 'board_outside_window')
-    require(all(k in fixed and not fixed[k]['reason'] for k in MARKETS), 'missing_or_unusable_fanduel')
+    if require_fanduel:
+        require(all(k in fixed and not fixed[k]['reason'] for k in MARKETS), 'missing_or_unusable_fanduel')
     event = OddsEvent(id=e['id'], commence_time=e['commence_time'], home_team=game['home'],
                       away_team=game['away'], bookmakers=books)
     return OddsBoard(status='available', fetched_at=stamp(end), stale=False, message='', events=[event])
 
 
-def _predict(board, inputs, at, history=None):
+def _predict(board, inputs, at, history=None, *, stale=False):
     event, = board.events
     schedule, injuries, season, stats = (inputs.get(k) for k in ('schedule', 'injuries', 'season', 'team_stats'))
     # V2 sorts these sources by fetch time. A tie cannot order a score correction.
@@ -233,10 +234,10 @@ def _predict(board, inputs, at, history=None):
                     score = row['home_score'], row['away_score']
                     require(seen.setdefault(key, score) == score, 'conflicting_score_versions')
     form = form_context(schedule, [event])
-    sections = {'schedule_rest': rest_context(schedule, [event]),
+    sections = {'schedule_rest': rest_context(schedule, [event], season),
                 'injuries': injury_context(injuries, [event], at, form),
                 'season_strength': {'status': 'available', 'fetched_at': season['fetched_at']} if season else None,
-                'team_efficiency': efficiency_context(stats, [event], at), '_clock': {'now': at, 'stale': False},
+                'team_efficiency': efficiency_context(stats, [event], at), '_clock': {'now': at, 'stale': stale},
                 '_raw': {'schedule': schedule, 'season': season, 'team_stats': stats}}
     signal = market_signals(board, [event], BOOK, history or [])[event.id]
     return analyze_event(event, BOOK, signal, sections).to_dict()

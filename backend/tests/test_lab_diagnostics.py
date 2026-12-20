@@ -20,7 +20,7 @@ class Diagnostics(unittest.TestCase):
         row = dict(event_id='a', after=card, before=dict(total=None,spread=None), as_of='2026-12-01T10:00:00Z',label=dict(score=None))
         def inspect():
             from pathlib import Path
-            with patch.object(diagnostics.batch,'replay',return_value=dict(batch_id=diagnostics.batch.digest(pack),rows=[row])), \
+            with patch.object(diagnostics,'verified_control',return_value=dict(batch_id=diagnostics.batch.digest(pack),rows=[row])), \
                     patch.object(Path,'read_bytes',return_value=json.dumps(dict(batch=pack)).encode()):
                 return diagnostics.inspect(Path('synthetic'))['rows'][0]
         from app.services.strategy_lab.ablation import shadow

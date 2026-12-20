@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import LearningPanel from './LearningPanel.vue'
+import AnalystReportPanel from '../analyst/AnalystReportPanel.vue'
 import { onBeforeUnmount, ref, shallowRef } from 'vue'
 import { getEvolution, getReleases, phases, releaseActions, type Bundle } from '@/api/evolution'
 import { journalActions } from '@/api/candidates'
@@ -47,9 +48,11 @@ function describe(b: Bundle) {
         <h2 class="section-title">策略实验室研究报告</h2>
         <button type="button" class="btn" :aria-disabled="loading" @click="load">{{ error ? '重试读取研究报告' : '刷新研究报告' }}</button>
       </header>
+      <AnalystReportPanel />
       <p v-if="loading" role="status">正在读取本机报告…</p>
       <p v-else-if="error" class="alert alert--bad" role="alert">研究报告不可用。{{ error }}</p>
       <template v-else-if="report">
+        <p v-if="report.tracking?.excluded_days?.length" class="alert" role="status">已隔离 {{ report.tracking.excluded_days.join('、') }} 的研究副本。锁定预测或快照未通过重放校验，不计入下方结果。</p>
         <p role="status">实验室对照保留 V2。研究协议 {{ report.protocol }} · {{ report.book }} · 前瞻主档赛前 {{ report.offset_minutes }} 分钟。研究结果不计入正式战绩。</p>
         <div class="panel panel-pad">
           <h3>前瞻样本门槛 · 美东比赛日</h3>

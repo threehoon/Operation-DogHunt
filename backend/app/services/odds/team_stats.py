@@ -144,5 +144,5 @@ def efficiency_context(record: dict | None, events: list[OddsEvent], now: dateti
     return result
 
 
-def log_refresh() -> None:
-    applog.run_step(logger, "球队效率", refresh_team_stats)
+def log_refresh() -> dict:
+    return applog.run_step(logger, "球队效率", refresh_team_stats)

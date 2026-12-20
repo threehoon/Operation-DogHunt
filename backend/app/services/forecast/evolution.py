@@ -1,4 +1,5 @@
 """Read-only bridge to the lab's frozen control, audited day copies and review journal."""
+from datetime import date
 import json
 from pathlib import Path
 import sqlite3
@@ -27,9 +28,9 @@ def _unique(pairs: list) -> dict:
     return fields
 
 
-def _inputs(path: Path | None) -> tuple[dict, dict]:
+def _inputs(path: Path | None) -> tuple[dict, dict, list[str]]:
     if path is None:
-        return {}, {}
+        return {}, {}, []
     if not _local(path).is_file():
         raise ValueError('missing research manifest')
     with path.open('rb') as stream:
@@ -45,17 +46,25 @@ def _inputs(path: Path | None) -> tuple[dict, dict]:
             or any(not isinstance(s, dict) or not s for s in selections.values())):
         raise ValueError('invalid research inputs')
     audited = {}
+    rejected = []
     for raw in days:
         directory = _local(Path(raw))
         # The lab reads only top-level snapshots, manifests and SQLite ledgers.
         if not directory.is_dir() or any(p.is_symlink() or not p.is_file() for p in directory.iterdir()):
             raise ValueError('expected a flat copy of the sampling day')
-        evidence, _, _ = publication.audit(directory)
+        try:
+            evidence, _, _ = publication.audit(directory)
+        except publication.ReplayMismatch as exc:
+            day = date.fromisoformat(exc.day).isoformat()
+            if day in audited or day in rejected:
+                raise ValueError('duplicate research day') from None
+            rejected.append(day)
+            continue
         day = evidence['date_et']
-        if day in audited:
+        if day in audited or day in rejected:
             raise ValueError('duplicate research day')
         audited[day] = directory, evidence
-    return audited, selections
+    return audited, selections, rejected
 
 
 def _reviews(path: Path | None) -> dict:
@@ -108,8 +117,11 @@ def _tracking(audited: dict) -> dict:
 def report() -> dict:
     settings = get_settings()
     try:
-        audited, selections = _inputs(settings.research_inputs)
+        audited, selections, rejected = _inputs(settings.research_inputs)
         tracking = _tracking(audited)
+        tracking['excluded_days'] = rejected
+        if _PILOT_DAY in rejected:
+            tracking['reason'] = '锁定预测或快照与重放结果不一致，已隔离该日副本。'
         complete = {day: pair for day, pair in audited.items() if pair[1]['final']}
         pilot = tracking['audit']
         if not pilot or pilot['reserved_credits'] > _CREDIT_LIMIT:

@@ -26,9 +26,9 @@ MODULES_DIR = "modules"  # modules/{模块}/chat_{模块}_v{n}.md
 RECORDS_DIR = "records"  # CHANGELOG.md、issues.md
 EVAL_DIR = "eval"  # eval_cases.md、snapshots/
 # 拼装顺序固定；每个模块在 active 里恰好一个版本。
-MODULES = ("role", "sources", "odds", "method", "output")
-# 可选附加块：不进静态提示词，只在使用该能力的请求里追加（目前只有 Agent 模式的工具规则）。
-ADDONS = ("agent",)
+MODULES = ("role", "sources", "odds", "method", "knowledge", "output")
+# 可选附加块：不进静态提示词，只在使用该能力的请求里追加（后台推演、Agent 模式的工具规则）。
+ADDONS = ("analyst", "agent")
 _FILE = re.compile(r"^chat_([a-z]+)_v(\d+)\.md$")
 
 
@@ -89,9 +89,10 @@ def _check_active(active: list) -> list[str]:
     return []
 
 
-def _check_addons(addons: dict, files: dict) -> list[str]:
-    """附加块必须登记，并且版本名和块名对得上。"""
-    problems = [f"{LOCK_NAME} 缺少附加块 {name}，请运行 $chat-prompt-maintenance" for name in ADDONS if name not in addons]
+def _check_addons(addons: dict, files: dict, *, complete: bool = True) -> list[str]:
+    """附加块必须登记，并且版本名和块名对得上；单独取一个块时只检查它自己。"""
+    problems = ([f"{LOCK_NAME} 缺少附加块 {name}，请运行 $chat-prompt-maintenance"
+                 for name in ADDONS if name not in addons] if complete else [])
     for name, version in addons.items():
         if name not in ADDONS:
             problems.append(f"addons 里的 {name} 不是可选附加块（只有 {'、'.join(ADDONS)}）")
@@ -223,13 +224,13 @@ def static_prompt() -> ChatPrompt:
 
 
 def addon(name: str, directory: Path = CHAT_DIR) -> ChatPrompt:
-    """可选附加块（目前只有 agent）：单独取版本，不并入静态拼装。"""
+    """可选附加块（analyst、agent）：单独取版本，不并入静态拼装。"""
     lock = _load_lock(directory)
     version = (lock.get("addons") or {}).get(name)
     if not isinstance(version, str) or not version:
         raise ChatPromptError(f"{LOCK_NAME} 没有登记 {name} 附加块，请运行 $chat-prompt-maintenance")
     # 块名和版本名对不上、或版本没登记时，宁可报错也不能把别的正文当工具规则用。
-    if problems := _check_addons({name: version}, lock["files"]):
+    if problems := _check_addons({name: version}, lock["files"], complete=False):
         raise ChatPromptError(problems[0])
     path = version_path(directory, version)
     if not path.exists():
@@ -239,6 +240,12 @@ def addon(name: str, directory: Path = CHAT_DIR) -> ChatPrompt:
         raise ChatPromptError(f"{path.name}：第一行必须是 `# {version}`")
     digest = _sha256(text)
     return ChatPrompt((version,), text.strip(), digest, digest == lock["files"].get(version, {}).get("sha256"))
+
+
+@lru_cache(maxsize=1)
+def analyst_prompt() -> ChatPrompt:
+    """后台推演附加块；和静态提示词一样读一次。"""
+    return addon("analyst")
 
 
 @lru_cache(maxsize=1)
@@ -301,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     check_cmd = sub.add_parser("check")
     check_cmd.add_argument("--dir", type=Path, default=CHAT_DIR)
     lock_cmd = sub.add_parser("lock")
-    lock_cmd.add_argument("--active", nargs="+", help="新的当前版本，按 role sources odds method output 顺序")
+    lock_cmd.add_argument("--active", nargs="+", help="新的当前版本，按 role sources odds method knowledge output 顺序")
     lock_cmd.add_argument("--addon", action="append", default=[], metavar="名称=版本",
                           help="可选附加块，例如 agent=chat_agent_v1；不给就不动已有的登记")
     lock_cmd.add_argument("--dir", type=Path, default=CHAT_DIR)

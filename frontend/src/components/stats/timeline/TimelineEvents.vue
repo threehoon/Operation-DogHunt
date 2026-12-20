@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AnalystDisclosure from '@/components/stats/analyst/AnalystDisclosure.vue'
+
 import { computed } from 'vue'
 import { daily, engines } from '@/api/evaluation'
 import { outcomes, relations } from '@/api/comparison'
@@ -62,6 +64,7 @@ function locate(id: string) {
               <p v-if="e.kind === 'prediction'">判断编号 {{ e.prediction_id }}<br />版本摘要 {{ e.version ?? '—' }}</p>
               <p>运行编号 {{ e.run_id ?? '—' }}</p><p v-if="e.slot_id">时点编号 {{ e.slot_id }}</p><p>快照摘要 {{ e.snapshot_hash ?? '—' }}</p>
             </details>
+            <AnalystDisclosure v-if="e.kind === 'prediction'" :key="e.prediction_id" :prediction-id="e.prediction_id" />
           </template>
           <template v-else-if="e.kind === 'reference'">
             <h4>标记参考 · {{ e.marked_pregame ? '赛前已标记' : '未在判断锁定后、开赛前标记' }}</h4>

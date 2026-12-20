@@ -14,6 +14,8 @@ export interface ModelStatus {
   configured: boolean
   model: string | null
   timeout_seconds: number
+  /** 有分析卡时先做一次后台推演再生成回答，最长等待约为单次上限的两倍。 */
+  analyst_pass: boolean
 }
 
 /** 服务端算好的一个玩法的倾向（match_analysis_v1），聊天流在文字之前发出。 */
@@ -58,7 +60,51 @@ export type AnalysisCard = CardBase & (
   | { version: 'match_analysis_v2'; evidence: string[]; spread: AnalysisLeanV2 | null; total: AnalysisLeanV2 | null }
 )
 
+export interface MarketOutlook {
+  estimate: number
+  confidence: '高' | '中' | '低'
+  confidence_reason?: string
+  support?: {
+    level: '高' | '中' | '低'
+    reason: string
+    games?: number
+    season_mae?: number
+    recent_mae?: number
+  }
+  basis: string
+  reversal: string
+  comparison: 'current' | 'saved_only' | 'unpriced'
+  side: 'home' | 'away' | 'over' | 'under' | null
+  line: number | null
+  book: string | null
+}
+
+export interface RecentGame {
+  date: string
+  home: boolean
+  opponent: string
+  scored: number
+  allowed: number
+  overtime: boolean
+  back_to_back: boolean
+}
+
+export interface TeamEvidence {
+  games: number
+  rows: [string, string, string][]
+  home: RecentGame[]
+  away: RecentGame[]
+}
+
+export interface ChatOutlook {
+  event_id: string
+  evidence?: TeamEvidence
+  spread?: MarketOutlook
+  total?: MarketOutlook
+}
+
 export interface ChatResponse {
+  outlook?: ChatOutlook | null
   /** 仅在完整接收 SSE 后附加，来自响应头。 */
   requestId?: string | null
   reply: string

@@ -2,6 +2,7 @@
 import _isolation  # noqa: F401
 import unittest
 import threading
+import json
 from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
@@ -20,7 +21,7 @@ from app.db.session import session_scope
 from app.models.forecast import AnalysisRun, Prediction
 from app.models.forecast_budget import BudgetClaim, ProviderBudget, TaskBudget
 from app.models.slots import AnalysisSlot
-from app.services.forecast import archive, daily_auto, daily_invoke, evaluation, scoring, worker
+from app.services.forecast import archive, conversation, daily_auto, daily_invoke, evaluation, pregame, scoring, worker
 from forecast_day import AT, DAY, finals, observe, schedule
 from test_forecast_autonomous import ANSWER
 from test_memory_store import temp_database
@@ -34,10 +35,10 @@ def make_settings(**overrides):
     values = dict(
         _env_file=None, environment='test', forecast_daily_auto=True,
         forecast_daily_approval_ref='offline daily test approval',
-        forecast_daily_max_calls=20, forecast_daily_max_cost=Decimal('10'),
+        forecast_daily_max_calls=20,
         forecast_daily_interval_seconds=25, forecast_daily_workers=1,
         model_base_url='https://model.example/v1', model_api_key='test-key', model_name='offline-model',
-        chat_price_input_per_million=1.0, chat_price_output_per_million=2.0,
+        chat_price_input_per_million=0, chat_price_output_per_million=0,
     )
     values.update(overrides)
     return Settings(**values)
@@ -67,6 +68,63 @@ class DailyAutoBase(unittest.TestCase):
 
 
 class DailyAutoTickTests(DailyAutoBase):
+    def test_loader_reads_official_events_and_respects_fallback_switch(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from app.schemas.odds import OddsExtras
+        from app.services.forecast import local_day
+        records, _ = observe(60, count=1)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root / 'board').mkdir()
+        (root / 'board/snapshot.json').write_text(json.dumps(records['odds']))
+        extras = OddsExtras(status='running', started_at=AT.isoformat(), steps={'injuries': {'status': 'pending'}})
+        for key, value in dict(load_schedule=records['schedule'], load_team_stats=None, load_season=None,
+                               read_extras=extras, get_settings=make_settings(injury_fallback=False)).items():
+            self.enterContext(patch.object(local_day, key, return_value=value))
+        with patch.object(local_day, 'SNAPSHOT_ROOT', root), patch.object(local_day, 'load_injuries') as backup, \
+                patch.object(local_day, 'load_reports', return_value={'day-9700': {}}) as official:
+            inputs = local_day.inputs()
+        backup.assert_not_called()
+        self.assertIsNone(inputs['injuries'])
+        self.assertEqual(inputs['injuries_pending_since'], AT.isoformat())
+        self.assertEqual(official.call_args.args[0][0].id, 'day-9700')
+        self.assertEqual(inputs['official_reports'], {'day-9700': {}})
+
+    def test_manual_refresh_waits_for_background_report_only_with_time_to_retry(self):
+        from app.services.strategy_lab.sampling import stamp
+        records, _ = observe(60, count=1)
+        board = records['odds']
+        self.now[0] = AT - timedelta(seconds=200)
+        records['injuries_pending_since'] = stamp(self.now[0])
+        board['fetched_at'] = board['capture_completed_at'] = stamp(AT - timedelta(seconds=220))
+        for market in board['raw_events'][0]['bookmakers'][0]['markets']:
+            market['last_update'] = board['fetched_at']
+        daily_auto.set_scheduler_running(True)
+        settings = make_settings(forecast_daily_approval_ref='', injury_fallback=False)
+        with patch.object(daily_auto.local_day, 'inputs', return_value=records), \
+                patch.object(worker, 'tick', wraps=worker.tick) as tick:
+            result = daily_auto.tick_once(settings, refresh_allowed=False)
+            self.assertEqual(result['tick']['completed'], [])
+            self.assertIsNone(tick.call_args.args[1]['injuries'])
+            self.assertEqual(tick.call_args.kwargs['poll_seconds'], 25)
+            self.now[0] += timedelta(seconds=25)
+            records['injuries_pending_since'] = None
+            result = daily_auto.tick_once(settings, refresh_allowed=False)
+            self.assertEqual(len(result['tick']['completed']), 1)
+
+    def test_wait_never_loses_expiring_quote_or_deadline(self):
+        from app.services.strategy_lab.sampling import stamp
+        now = AT - timedelta(seconds=240)
+        records = dict(injuries_pending_since=stamp(now))
+        quotes = dict(spreads=dict(age_seconds=5), totals=dict(age_seconds=5))
+        evidence = dict(quotes={worker.protocol.BOOK: quotes})
+        self.assertTrue(worker._awaiting_report(records, evidence, now, AT, 30))
+        self.assertFalse(worker._awaiting_report(records, evidence, now, AT, None))
+        self.assertFalse(worker._awaiting_report(records, evidence, now, now+timedelta(seconds=120), 30))
+        self.assertFalse(worker._awaiting_report(records, evidence, now+timedelta(seconds=60), AT, 30))
+        quotes['totals']['age_seconds'] = 890
+        self.assertFalse(worker._awaiting_report(records, evidence, now, AT, 30))
+
     def test_before_window_registers_without_calling_model(self):
         invoke = Mock()
         with patch.object(daily_auto.daily_invoke, 'make_invoke', return_value=invoke):
@@ -82,7 +140,7 @@ class DailyAutoTickTests(DailyAutoBase):
 
     def test_window_locks_program_and_dispatches_model_once_with_daily_budget(self):
         records, at = observe(60, count=1)
-        invoke = Mock(return_value=worker.Answer(DAILY_ANSWER, Decimal('0.001')))
+        invoke = Mock(return_value=worker.Answer(DAILY_ANSWER, None))
         calls = []
 
         def fake_make(settings):
@@ -137,7 +195,7 @@ class DailyAutoTickTests(DailyAutoBase):
             claims = list(session.scalars(select(BudgetClaim)))
             self.assertEqual(len(claims), 1)
             self.assertEqual(claims[0].state, 'success')
-            self.assertEqual(claims[0].actual_cost, Decimal('0.001'))
+            self.assertIsNone(claims[0].actual_cost)
             self.assertEqual(len(list(session.scalars(select(ProviderBudget)))), 1)
             self.assertEqual(len(list(session.scalars(select(TaskBudget)))), 1)
             preds = list(session.scalars(select(Prediction).where(Prediction.engine == 'model')))
@@ -153,7 +211,7 @@ class DailyAutoTickTests(DailyAutoBase):
 
     def test_daily_call_limit_allows_only_one_model_request(self):
         settings = make_settings(forecast_daily_max_calls=1)
-        invoke = Mock(return_value=worker.Answer(DAILY_ANSWER, Decimal('0.001')))
+        invoke = Mock(return_value=worker.Answer(DAILY_ANSWER, None))
         with patch.object(daily_auto.daily_invoke, 'make_invoke', return_value=invoke):
             result = self.run_tick(count=2, settings=settings)
         self.assertEqual(result['day'], DAY)
@@ -169,14 +227,54 @@ class DailyAutoTickTests(DailyAutoBase):
         states = sorted(g['ai']['state'] for g in report['games'])
         self.assertEqual(states, ['done', 'limit'])
         limited = next(g for g in report['games'] if g['ai']['state'] == 'limit')
-        self.assertIn('每日模型预算上限', limited['ai']['message'])
+        self.assertIn('每日模型调用次数上限', limited['ai']['message'])
         self.assertEqual(limited['rules']['status'], 'completed')
         self.assertTrue(limited['rules']['markets']['spread']['decision'])
 
-    def test_missing_approval_or_price_never_calls_model(self):
+    def test_count_mode_replaces_disabled_track_before_window_and_deduplicates_versions(self):
+        self.run_tick(now=AT - timedelta(hours=5), settings=make_settings(forecast_daily_approval_ref=''))
+        self.run_tick(now=AT - timedelta(hours=4))
+        with session_scope() as session:
+            rows = list(session.scalars(select(AnalysisSlot)))
+            self.assertEqual(len(rows), 8)
+            self.assertEqual([r.offset_minutes for r in rows if r.state == 'superseded'], [60])
+            self.assertEqual(sum(r.state == 'pending' for r in rows), 4)
+        with patch.object(daily_auto, 'load_schedule', return_value=schedule(1)):
+            self.assertEqual(daily_auto.today(DAY, settings=self.settings)['games'][0]['ai']['state'], 'waiting')
+        invoke = Mock(return_value=worker.Answer(DAILY_ANSWER, None))
+        with patch.object(daily_invoke, 'make_invoke', return_value=invoke):
+            self.run_tick(now=AT - timedelta(seconds=30))
+            daily_auto.reset_state()
+            self.run_tick(now=AT - timedelta(seconds=20), settings=make_settings(model_name='changed'))
+        invoke.assert_called_once()
+        with session_scope() as session:
+            self.assertEqual(len(list(session.scalars(select(BudgetClaim)))), 1)
+            states = list(session.scalars(select(AnalysisSlot.state).filter_by(engine='model', offset_minutes=60)))
+            self.assertIn('disabled', states)
+            self.assertIn('locked', states)
+        with patch.object(daily_auto, 'load_schedule', return_value=schedule(1)):
+            self.assertEqual(daily_auto.today(DAY, settings=self.settings)['games'][0]['ai']['state'], 'done')
+
+    def test_timeout_consumes_daily_attempt_after_restart_until_et_midnight(self):
+        settings = make_settings(forecast_daily_max_calls=1)
+        invoke = Mock(side_effect=TimeoutError())
+        with patch.object(daily_invoke, 'make_invoke', return_value=invoke):
+            self.run_tick(settings=settings)
+            daily_auto.reset_state()
+            self.run_tick(count=2, settings=settings)
+        invoke.assert_called_once()
+        _, midnight = daily_auto._day_bounds(DAY)
+        with patch.object(daily_auto, 'load_schedule', return_value=schedule(2)):
+            today = daily_auto.status(settings=settings, now=midnight-timedelta(seconds=1))['model']
+            tomorrow = daily_auto.status(settings=settings, now=midnight)['model']
+        self.assertEqual((today['limit_mode'], today['used_calls'], today['remaining_calls']), ('calls', 1, 0))
+        self.assertTrue(today['limit_reached'])
+        self.assertIsNone(today['used_cost'])
+        self.assertEqual((tomorrow['used_calls'], tomorrow['remaining_calls']), (0, 1))
+
+    def test_missing_approval_or_model_never_calls_model(self):
         for overrides, reason in (
             (dict(forecast_daily_approval_ref=''), 'no_approval'),
-            (dict(chat_price_input_per_million=0.0), 'price_not_configured'),
             (dict(model_api_key=''), 'model_not_configured'),
         ):
             with self.subTest(reason=reason):
@@ -221,7 +319,7 @@ class DailyAutoTickTests(DailyAutoBase):
 
     def test_reply_changing_rule_decision_is_rejected(self):
         with patch.object(daily_auto.daily_invoke, 'make_invoke',
-                          return_value=Mock(return_value=worker.Answer(DAILY_ANSWER, Decimal('0.001')))):
+                          return_value=Mock(return_value=worker.Answer(DAILY_ANSWER, None))):
             self.run_tick()
         with session_scope() as session:
             model = next(s for s in session.scalars(select(AnalysisSlot))
@@ -233,7 +331,7 @@ class DailyAutoTickTests(DailyAutoBase):
 
     def test_lean_reply_must_copy_card_side_line_and_confidence(self):
         with patch.object(daily_auto.daily_invoke, 'make_invoke',
-                          return_value=Mock(return_value=worker.Answer(DAILY_ANSWER, Decimal('0.001')))):
+                          return_value=Mock(return_value=worker.Answer(DAILY_ANSWER, None))):
             self.run_tick()
         with session_scope() as session:
             model = next(s for s in session.scalars(select(AnalysisSlot))
@@ -266,7 +364,7 @@ class DailyAutoTickTests(DailyAutoBase):
 
     def test_make_invoke_checks_reply_before_returning_an_answer(self):
         with patch.object(daily_auto.daily_invoke, 'make_invoke',
-                          return_value=Mock(return_value=worker.Answer(DAILY_ANSWER, Decimal('0.001')))):
+                          return_value=Mock(return_value=worker.Answer(DAILY_ANSWER, None))):
             self.run_tick()
         with session_scope() as session:
             model = session.scalars(select(AnalysisSlot)
@@ -283,11 +381,11 @@ class DailyAutoTickTests(DailyAutoBase):
         def invoke_for(reply):
             call = daily_invoke.make_invoke(self.settings, clock=lambda: self.now[0], request=request(reply))
             return call(provider='daily-chat', model=versions['model'], request_id=uuid4(),
-                        snapshot=snapshot, versions=versions, deadline=deadline, max_cost=Decimal('1'))
+                        snapshot=snapshot, versions=versions, deadline=deadline, max_cost=Decimal(0))
 
         answer = invoke_for(DAILY_ANSWER)
         self.assertEqual(answer.reply, DAILY_ANSWER)
-        self.assertGreater(answer.cost, 0)
+        self.assertIsNone(answer.cost)
         with self.assertRaisesRegex(ValueError, 'changed the rule decision'):
             invoke_for(ANSWER)
 
@@ -299,9 +397,40 @@ class DailyAutoTickTests(DailyAutoBase):
         self.assertEqual(second['status'], 'cooldown')
         self.assertEqual(refresh.call_count, 1)
 
+    def test_one_day_from_scheduler_to_corrected_learning_report(self):
+        from datetime import date
+        from app.models.learning import LearningDay
+        from app.services.forecast.learning import job, reflection
+
+        invoke = Mock(return_value=worker.Answer(DAILY_ANSWER, None))
+        final = finals(1)
+        self.settings.forecast_learning = True
+        with (patch.object(daily_auto.daily_invoke, 'make_invoke', return_value=invoke),
+              patch.object(job, 'transaction', session_scope),
+              patch.object(reflection, 'transaction', session_scope),
+              patch.object(job, 'load_schedule', return_value=final)):
+            self.run_tick()
+            self.run_tick()
+            invoke.assert_called_once()
+            job.tick(self.settings)
+            job.tick(self.settings)
+            day = date.fromisoformat(DAY)
+            with session_scope() as s:
+                row = s.get(LearningDay, day)
+                self.assertTrue(row.report['complete'])
+                self.assertEqual((row.report['games'], row.report['finals'], row.report['missed']), (1, 1, 0))
+                before = row.digest
+            final['games'][0]['home_score'] += 1
+            final['capture_completed_at'] = (AT + timedelta(hours=6)).isoformat()
+            job.tick(self.settings)
+            with session_scope() as s:
+                row = s.get(LearningDay, day)
+                self.assertNotEqual(row.digest, before)
+                self.assertEqual(row.report['finals'], 1)
+
     def test_daily_snapshot_enters_evaluation_report(self):
         with patch.object(daily_auto.daily_invoke, 'make_invoke',
-                          return_value=Mock(return_value=worker.Answer(DAILY_ANSWER, Decimal('0.001')))):
+                          return_value=Mock(return_value=worker.Answer(DAILY_ANSWER, None))):
             self.run_tick()
         with patch.object(scoring, 'load_schedule', return_value=finals(1)):
             scoring.refresh_results()
@@ -429,7 +558,7 @@ class DailyAutoReviewFixTests(DailyAutoBase):
 
     def test_version_change_after_deadline_keeps_locked_prediction_visible(self):
         records, _ = observe(60, count=1)
-        invoke = Mock(return_value=worker.Answer(DAILY_ANSWER, Decimal('0.001')))
+        invoke = Mock(return_value=worker.Answer(DAILY_ANSWER, None))
         with patch.object(daily_auto.local_day, 'inputs', return_value=records), \
                 patch.object(daily_auto, 'load_schedule', return_value=schedule(1)), \
                 patch.object(daily_auto.daily_invoke, 'make_invoke', return_value=invoke):
@@ -503,6 +632,75 @@ class DailyApiTests(DailyAutoBase):
         app.dependency_overrides[__import__('app.core.config', fromlist=['get_settings']).get_settings] = \
             lambda: self.settings
         self.http = self.enterContext(TestClient(app))
+
+    def test_preview_and_automatic_review_compare_the_same_game(self):
+        early, early_at = observe(240, count=2)
+        current, current_at = observe(60, count=2)
+        total = current['odds']['raw_events'][0]['bookmakers'][0]['markets'][1]
+        old_line = total['outcomes'][0]['point']
+        for row in total['outcomes']:
+            row['point'] = old_line + 2
+        path = '/api/v1/predictions/preview/9700'
+        with patch.object(daily_auto, 'load_schedule', return_value=early['schedule']), \
+                patch.object(daily_auto.local_day, 'inputs', return_value=early), \
+                patch.object(daily_auto.board, 'refresh_board') as refresh:
+            self.now[0] = early_at
+            initial = self.http.post(path, params={'day': DAY})
+            self.assertEqual(initial.status_code, 200, initial.text)
+            self.assertEqual(initial.headers['cache-control'], 'no-store')
+            self.assertEqual(initial.json()['markets']['total']['line'], old_line)
+            self.assertEqual(self.http.post(path, params={'day': DAY}).json(), initial.json())
+            early_day = self.http.get('/api/v1/predictions/today').json()
+            self.assertEqual(early_day['games'][0]['preview'], initial.json())
+            self.assertEqual(early_day['games'][0]['status'], 'waiting')
+            self.assertIsNone(early_day['games'][1]['preview'])
+            refresh.assert_not_called()
+        with session_scope() as session:
+            run = session.scalar(select(AnalysisRun).where(AnalysisRun.source == pregame.SOURCE))
+            self.assertEqual(len(session.scalars(select(AnalysisRun)).all()), 1)
+            self.assertEqual(session.scalars(select(Prediction)).all(), [])
+            snapshot = deepcopy(run.snapshot)
+            snapshot.update(stale=False)
+        chat_at = early_at + timedelta(seconds=1)
+        reply = '最终大小分：观望'
+        archive.archive_chat(request_id='before-final', payload=snapshot, reply=reply, outcome='done',
+                             started_at=early_at, ended_at=chat_at, model='test', summary={}, kind='analysis',
+                             judgments=conversation.public_decisions(snapshot, reply))
+        self.now[0] = current_at
+        model = Mock(return_value=worker.Answer(DAILY_ANSWER, None))
+        with patch.object(daily_auto.local_day, 'inputs', return_value=current), \
+                patch.object(daily_auto, 'load_schedule', return_value=current['schedule']), \
+                patch.object(daily_invoke, 'make_invoke', return_value=model):
+            tick = daily_auto.tick_once(self.settings)
+            self.assertTrue(daily_auto.wait_idle(10))
+            self.assertEqual(len(tick['dispatched']), 2)
+            cards = self.http.get('/api/v1/predictions/today').json()['games']
+        comparison = cards[0]['comparison']
+        self.assertEqual(comparison['initial']['markets']['total']['line'], old_line)
+        self.assertEqual(comparison['current']['markets']['total']['line'], old_line + 2)
+        self.assertEqual(comparison['chat']['markets']['total']['decision'], 'pass')
+        self.assertIsNone(cards[1]['comparison'])
+        with_comparison = next(call.kwargs['snapshot'] for call in model.call_args_list
+                               if call.kwargs['snapshot'].get('pregame_comparison'))
+        self.assertEqual(json.loads(daily_invoke.facts_text(with_comparison))['pregame_comparison'], comparison)
+
+    def test_preview_without_odds_and_after_tip(self):
+        records, at = observe(240, count=1)
+        records['odds'] = None
+        with patch.object(daily_auto, 'load_schedule', return_value=records['schedule']), \
+                patch.object(daily_auto.local_day, 'inputs', return_value=records):
+            self.now[0] = at
+            path = '/api/v1/predictions/preview/9700'
+            response = self.http.post(path, params={'day': DAY})
+            self.assertEqual(response.status_code, 200, response.text)
+            result = response.json()
+            self.assertIsNone(result['selection'])
+            self.assertEqual(result['markets']['spread']['decision'], 'insufficient')
+            self.assertTrue(result['missing'])
+            self.now[0] = AT + timedelta(hours=1)
+            rejected = self.http.post(path, params={'day': DAY})
+            self.assertEqual(rejected.status_code, 409)
+            self.assertIn('已开赛', rejected.json()['detail'])
 
     def test_today_defaults_and_invalid_day(self):
         records, at = observe(60, count=2)

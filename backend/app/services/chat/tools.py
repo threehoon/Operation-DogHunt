@@ -1,16 +1,19 @@
-"""Agent 模式的只读工具：模型要什么数据就调什么，但数字只能从这里来。
+"""聊天只读工具：模型要什么数据就调什么，但数字只能从这里来。
 
 除 `web_fact` 外，工具只读「本轮已经取回的快照」和本地回测文件，不改任何状态。
-`web_fact` 是唯一会发网络请求的工具：只查四类时效事实，结果带来源等级，且不进预测数值链路。
+`web_fact` 是唯一会发网络请求的工具：查时效事实与数据统计，结果带来源等级，且不进预测数值链路。
 回测工具为了不让模型读任意路径，只接受 data/ 目录内的相对路径。
 """
 
 import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from app.core.config import Settings
 from app.integrations.odds import PROJECT_ROOT
+from app.integrations.websearch import target_date
+from app.services.chat.evidence import model_card
 
 # 单次工具结果最多回给模型多少字符；截断时明确告诉模型，避免它以为拿到了全部。
 MAX_RESULT_CHARS = 6000
@@ -38,7 +41,7 @@ SPECS: tuple[dict, ...] = (
     },
     {
         "name": "analysis_card",
-        "description": "独立比分、对位证据、反证情景、历史误差与缺口。pass 为观望，不可据点估计选边。",
+        "description": "独立比分、对位证据、反证情景、历史误差与缺口。pass 是程序观望，聊天另按本场证据和双边报价判断。",
         "parameters": {
             "type": "object",
             "properties": {"event_id": {"type": "string", "description": "比赛编号，来自 market_board。"}},
@@ -104,21 +107,21 @@ SPECS: tuple[dict, ...] = (
     },
     {
         "name": "web_fact",
-        "description": "查四类时效事实：伤病与出战状态、首发与轮换变动、交易签约、赛程变动。结果带来源等级（A 官方 / B 署名媒体 / C 待核实），每条都有链接与摘要；赔率、预测、传闻类站点会被丢掉。查不到就写「资料未取得」，不要凭印象补。",
+        "description": "联网查伤病与出战状态、首发与轮换变动、交易签约、赛程变动、近期状态与近几场表现、球队或球员新闻、数据统计（效率、四要素、节奏、对位等）。仅返回摘要日期匹配的候选（A 官方 / B 媒体或统计站）。仍须核对比赛、对象、赛前时点与两家独立原报。查不到就保留未知，不要凭印象补。",
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "要查的具体事实，带上球队与日期，例如 Houston Rockets injury report 2026-12-02。",
+                    "description": "只查一个具体事实，用简短英文关键词，带上球队或球员与日期（YYYY-MM-DD），建议不超过 100 字符（最多 160 字符），例如 Franz Wagner box score 2026-12-12。不要把多个日期、否定条件或长问句堆在一起。",
                 },
                 "kind": {
                     "type": "string",
-                    "enum": ["injuries", "lineups", "transactions", "schedule"],
-                    "description": "事实类别，只允许这四类；赔率预测、传闻、评论区都不查。",
+                    "enum": ["injuries", "lineups", "transactions", "schedule", "form", "news", "stats"],
+                    "description": "事实类别（必填）：injuries 伤病、lineups 首发轮换、transactions 交易签约、schedule 赛程、form 近期状态、news 新闻、stats 数据统计；赔率预测、传闻、评论区都不查。",
                 },
             },
-            "required": ["query"],
+            "required": ["query", "kind"],
             "additionalProperties": False,
         },
     },
@@ -223,7 +226,7 @@ def _card(payload: dict, event_id: str) -> dict:
     if event_id not in cards:
         _event(payload, event_id)  # 编号不存在时给出明确报错
         return {"event_id": event_id, "analysis": None, "note": "这场没有分析卡，不要自行推算预测数字。"}
-    card = cards[event_id]
+    card = model_card(cards[event_id])
     if card.get('version') == 'match_analysis_v2':
         # 保留完整决策与反证，去掉已转入 evidence 的重复说明。
         card = {k: v for k, v in card.items() if k != 'factors'}
@@ -289,27 +292,71 @@ def run(name: str, arguments: dict, payload: dict) -> dict:
 
 
 WEB_TOOL = "web_fact"
-WEB_KINDS = ("injuries", "lineups", "transactions", "schedule")
+WEB_KINDS = ("injuries", "lineups", "transactions", "schedule", "form", "news", "stats")
+# 检索接口按整句匹配，长问句堆多个条件反而查不准；硬上限只拦明显过长的查询。
+MAX_WEB_QUERY_CHARS = 160
+OFFLINE_WORDS = ("不要联网", "不联网", "别联网", "仅本地", "离线", "不要搜索", "禁止联网", "不要上网", "不要查网")
+
+
+def offline(messages: list) -> bool:
+    """用户明确要求不联网时，任何阶段都不能发外部检索。"""
+    return any(word in str(getattr(message, "content", "")) for message in messages
+               if getattr(message, "role", None) == "user" for word in OFFLINE_WORDS)
+
+
+def normalize_web(arguments: dict) -> tuple[dict, str | None]:
+    """校验并规整 web_fact 参数；不发网络请求，调用方在扣联网额度前先调用它。"""
+    kind = str(arguments.get("kind") or "").strip().lower()
+    query = " ".join(str(arguments.get("query") or "").split())
+    if kind not in WEB_KINDS:
+        return {}, "kind 只能是 injuries、lineups、transactions、schedule、form、news、stats 之一（必填）。"
+    if len(query) < 4:
+        return {}, "query 太短，请用简短英文关键词写清球队或球员与要查的事实，例如 Franz Wagner box score 2026-12-12。"
+    if len(query) > MAX_WEB_QUERY_CHARS:
+        return {}, (f"query 太长（{len(query)} 字符，最多 {MAX_WEB_QUERY_CHARS} 字符），一次只查一个具体事实，"
+                    "用简短英文关键词并带上日期，例如 Franz Wagner box score 2026-12-12。")
+    if not target_date(query):
+        return {}, "query 需要一个有效日期（YYYY-MM-DD）。本场用美东比赛日，核对上一场用该场日期。"
+    return {"kind": kind, "query": query}, None
+
+
+def web_specs(protocol: str) -> list[dict]:
+    """只把联网工具交给后台推演阶段，不暴露其它本地工具。"""
+    return specs(protocol, [item for item in SPECS if item["name"] == WEB_TOOL])
 
 
 def web(arguments: dict, settings: Settings) -> dict:
-    """联网查四类事实。次数由 Agent 循环记账，这里只管单次调用本身。
+    """联网查时效事实与数据统计。次数由调用方循环记账，这里只管单次调用本身。
 
     失败也返回结构，让模型知道原因（未配置、额度用完、对方拒绝），而不是自己编一条新闻。
     """
     from app.integrations import websearch
 
-    kind = str(arguments.get("kind") or "").strip()
-    query = str(arguments.get("query") or "").strip()
-    if kind not in WEB_KINDS:
-        return {"call": WEB_TOOL, "ok": False, "error": "kind 只能是 injuries、lineups、transactions、schedule 之一。"}
-    if len(query) < 4:
-        return {"call": WEB_TOOL, "ok": False, "error": "query 太短，请写清球队与要查的事实，例如 Houston Rockets injury report 2026-12-02。"}
+    normalized, problem = normalize_web(arguments)
+    if problem:
+        return {"call": WEB_TOOL, "ok": False, "error": problem}
     try:
-        data = websearch.search(settings, query)
+        data = websearch.search(settings, normalized["query"])
     except websearch.WebSearchError as error:
         return {"call": WEB_TOOL, "ok": False, "error": str(error)}
-    return {"call": WEB_TOOL, "ok": True, "data": _clip({**data, "kind": kind})}
+    # 未通过日期检查的旧名单不进推演或超时降级。整条保留，避免 _clip 截掉核验字段。
+    rows = data["results"]
+    reasons = Counter(row.get("evidence", "unclassified") for row in rows if row.get("evidence") != "candidate")
+    result = {**data, "kind": normalized["kind"], "results": [], "omitted": len(rows),
+              "omitted_reasons": dict(reasons, result_budget=len(rows))}
+    for row in rows:
+        if row.get("evidence") != "candidate":
+            continue
+        result["results"].append(row)
+        if len(json.dumps(result, ensure_ascii=False, separators=(",", ":"))) > MAX_RESULT_CHARS:
+            result["results"].pop()
+        else:
+            result["omitted"] -= 1
+    remaining = result["omitted"] - sum(reasons.values())
+    if remaining:
+        reasons["result_budget"] = remaining
+    result["omitted_reasons"] = dict(reasons)
+    return {"call": WEB_TOOL, "ok": True, "data": result}
 
 
 def transcript(results: list[dict]) -> str:

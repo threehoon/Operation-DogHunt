@@ -5,7 +5,7 @@ import sqlite3
 from datetime import date, datetime, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings, get_settings
@@ -164,6 +164,25 @@ def predictions_today(response: Response, settings: Annotated[Settings, Depends(
         logger.warning("每日预测今日视图暂时不可用。")
         raise HTTPException(status_code=503, detail="暂时无法读取今日预测，请稍后重试。",
                             headers=dict(NO_STORE)) from None
+
+
+@router.post("/preview/{source_id}")
+def predictions_preview(response: Response, source_id: Annotated[int, Path(gt=0)], day: str) -> dict:
+    """Generate and save a pregame view from currently available local snapshots."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        day = date.fromisoformat(day).isoformat() if _DAY_RE.fullmatch(day) else ''
+        if not day:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=422, detail="日期格式应为 YYYY-MM-DD。", headers=dict(NO_STORE)) from None
+    try:
+        return daily_auto.preview(source_id, day)
+    except daily_auto.InactiveDayError as exc:
+        raise HTTPException(status_code=409, detail=exc.message, headers=dict(NO_STORE)) from None
+    except WagerError as exc:
+        message = '暂时无法保存赛前分析，请稍后重试。' if exc.status == 503 else exc.detail
+        raise HTTPException(status_code=exc.status, detail=message, headers=dict(NO_STORE)) from None
 
 
 @router.get("/history/days")

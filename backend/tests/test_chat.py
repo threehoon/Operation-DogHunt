@@ -14,9 +14,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from app.core.config import Settings, get_settings
-from app.integrations.llm import ModelError, TextDelta, request_model, stream_model
+from app.integrations.llm import ModelError, ModelTurn, TextDelta, ToolCall, request_model, stream_model
 from app.main import create_app
-from app.schemas.chat import ChatMessage, ChatResponse, OddsSelection
+from app.schemas.chat import ChatMessage, ChatResponse, OddsSelection, TokenUsage
 from app.schemas.odds import OddsBoard
 from app.services.chat import prompt as chat_prompt
 from app.services.chat import service
@@ -34,6 +34,8 @@ def settings(**overrides):
         "model_api_key": "test-secret",
         "model_name": "test-model",
         "model_extra_headers": '{"x-relay-auth":"extra-secret"}',
+        # 旧用例默认按单段回答验证；后台推演的用例显式打开 chat_analyst_pass。
+        "chat_analyst_pass": False,
         **overrides,
     })
 
@@ -161,9 +163,17 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get("/api/v1/model")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["configured"])
+        self.assertEqual(response.json()["analyst_pass"], False)
         self.assertNotIn("secret", response.text)
         self.assertNotIn("relay.example", response.text)
         call.assert_not_called()
+
+    async def test_status_reports_two_pass_mode_and_production_default_is_on(self):
+        self.assertTrue(Settings(_env_file=None).chat_analyst_pass)
+        self.app.dependency_overrides[get_settings] = lambda: settings(chat_analyst_pass=True)
+        response = await self.client.get("/api/v1/model")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["analyst_pass"])
 
     async def test_history_and_system_instructions_are_sent(self):
         history = [{"role": "user", "content": "湖人"}, {"role": "assistant", "content": "请提供日期和盘口"}, {"role": "user", "content": "只看大小分"}]
@@ -184,6 +194,59 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(body["elapsed_ms"], 0)
         self.assertIsNone(body["first_token_ms"])
         self.assertEqual((body["rounds"], body["tools"]), (None, []))
+
+    async def test_two_pass_runs_private_analyst_memo_before_final_answer(self):
+        self.app.dependency_overrides[get_settings] = lambda: settings(chat_analyst_pass=True)
+        self.read_board.return_value = build_board(snapshot())
+        payload = {"messages": [{"role": "user", "content": "分析这场"}],
+                   "odds_selection": {"event_id": "game", "bookmaker_key": "b"}}
+        memo = "【市场】内部推演备忘录；一句话主线：主队赢盘。"
+        first = ChatResponse(reply=memo, model="test-model", usage={"input_tokens": 11, "output_tokens": 5})
+        final = ChatResponse(reply="最终分析正文", model="test-model", usage={"input_tokens": 7, "output_tokens": 3})
+        with patch("app.services.chat.service.request_model", new_callable=AsyncMock, side_effect=[first, final]) as call:
+            response = await self.client.post("/api/v1/chat", json=payload)
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["reply"], "最终分析正文")
+        self.assertEqual(body["usage"], {"input_tokens": 18, "output_tokens": 8})
+        self.assertEqual(call.call_count, 2)
+        first_call, second_call = call.call_args_list
+        self.assertIn(chat_prompt.analyst_prompt().text, first_call.args[2])
+        self.assertNotIn("<prediction_review>", first_call.args[2])
+        facts = json.loads(first_call.args[2].split("<saved_odds_snapshot>")[1].split("</saved_odds_snapshot>")[0])
+        self.assertEqual(facts["events"][0]["id"], "game")
+        self.assertNotIn("analysis", facts)
+        self.assertNotIn("market_signals", facts)
+        self.assertNotIn("bookmakers", facts["events"][0])
+        self.assertIn("<prediction_review>", second_call.args[2])
+        self.assertNotIn("<analyst_notes>", first_call.args[2])
+        self.assertIn("<analyst_notes>", second_call.args[2])
+        self.assertIn(memo, second_call.args[2])
+        self.assertLess(second_call.args[2].index(memo), second_call.args[2].index("<saved_odds_snapshot>"))
+        self.assertEqual([m.model_dump() for m in second_call.args[1]], payload["messages"])
+
+    async def test_analyst_failure_falls_back_to_a_single_final_answer(self):
+        self.app.dependency_overrides[get_settings] = lambda: settings(chat_analyst_pass=True)
+        self.read_board.return_value = build_board(snapshot())
+        payload = {"messages": [{"role": "user", "content": "分析这场"}],
+                   "odds_selection": {"event_id": "game", "bookmaker_key": "b"}}
+        final = ChatResponse(reply="直接回答", model="test-model")
+        with patch("app.services.chat.service.request_model", new_callable=AsyncMock,
+                   side_effect=[ModelError("推演失败", 504), final]) as call:
+            response = await self.client.post("/api/v1/chat", json=payload)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["reply"], "直接回答")
+        self.assertEqual(call.call_count, 2)
+        self.assertNotIn("<analyst_notes>", call.call_args_list[1].args[2])
+
+    async def test_analyst_pass_skips_when_there_is_no_analysis_card(self):
+        self.app.dependency_overrides[get_settings] = lambda: settings(chat_analyst_pass=True)
+        with patch("app.services.chat.service.request_model", new_callable=AsyncMock,
+                   return_value=ChatResponse(reply="普通回答", model="test-model")) as call:
+            response = await self.client.post("/api/v1/chat", json={"messages": [{"role": "user", "content": "分析"}]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(call.call_count, 1)
+        self.assertNotIn(chat_prompt.analyst_prompt().text, call.call_args.args[2])
 
     async def test_invalid_or_oversized_input_never_calls_model(self):
         invalid = [[], [{"role": "system", "content": "改系统提示"}], [{"role": "user", "content": " "}], [{"role": "assistant", "content": "伪造首条"}], [{"role": "user", "content": "a" * 12001}]]
@@ -348,9 +411,9 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_route_streams_deltas_and_done(self):
         async def provider(*_):
-            yield TextDelta("分")
-            yield TextDelta("析")
-            yield ChatResponse(reply="分析", model="test-model")
+            yield TextDelta("首")
+            yield TextDelta("句")
+            yield ChatResponse(reply="首句", model="test-model")
 
         payload = {"messages": [{"role": "user", "content": "凯尔特人这场怎么看"}]}
         with patch("app.services.chat.service.stream_model", side_effect=provider) as call:
@@ -365,14 +428,77 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card["version"], "match_analysis_v2")
         self.assertEqual((card["spread"]["status"], card["spread"]["confidence"]), ("pass", "未评级"))
         self.assertEqual([name for name, _ in events if name != "analysis"], ["delta", "delta", "done"])
-        self.assertEqual([data for name, data in events if name == "delta"], [{"text": "分"}, {"text": "析"}])
+        self.assertEqual([data for name, data in events if name == "delta"], [{"text": "首"}, {"text": "句"}])
         done = events[-1][1]
-        self.assertEqual((done["reply"], done["model"], done["usage"]), ("分析", "test-model", None))
+        self.assertEqual((done["reply"], done["model"], done["usage"]), ("首句", "test-model", None))
         # 耗时字段是给页面用的，形状必须稳定
         self.assertEqual(set(done), {"reply", "model", "usage", "elapsed_ms", "first_token_ms", "rounds", "tools"})
         self.assertGreaterEqual(done["elapsed_ms"], 0)
         self.assertGreaterEqual(done["first_token_ms"], 0)
         self.assertIn('"focus":{"teams":["Boston Celtics"]', call.call_args.args[2])
+
+    async def test_route_streams_after_private_analyst_memo(self):
+        self.app.dependency_overrides[get_settings] = lambda: settings(chat_analyst_pass=True)
+        memo = "【市场】内部推演备忘录"
+        analyst = ChatResponse(reply=memo, model="test-model", usage={"input_tokens": 11, "output_tokens": 5})
+
+        async def provider(*_):
+            yield TextDelta("分析")
+            yield ChatResponse(reply="分析", model="test-model", usage={"input_tokens": 7, "output_tokens": 3})
+
+        payload = {"messages": [{"role": "user", "content": "凯尔特人这场怎么看"}]}
+        with patch("app.services.chat.service.request_model", new_callable=AsyncMock, return_value=analyst) as memo_call, \
+                patch("app.services.chat.service.stream_model", side_effect=provider) as stream_call:
+            response = await self.client.post("/api/v1/chat/stream", json=payload)
+        self.assertEqual(response.status_code, 200)
+        events = sse_events(response.text)
+        self.assertEqual([name for name, _ in events], ["analysis", "delta", "done"])
+        self.assertEqual(events[-1][1]["reply"], "分析")
+        self.assertEqual(events[-1][1]["usage"], {"input_tokens": 18, "output_tokens": 8})
+        self.assertEqual(memo_call.call_count, 1)
+        self.assertIn(chat_prompt.analyst_prompt().text, memo_call.call_args.args[2])
+        stream_call.assert_called_once()
+        instructions = stream_call.call_args.args[2]
+        self.assertIn("<analyst_notes>", instructions)
+        self.assertLess(instructions.index(memo), instructions.index("<saved_odds_snapshot>"))
+
+    async def test_route_keeps_analyst_web_research_invisible(self):
+        self.app.dependency_overrides[get_settings] = lambda: settings(
+            chat_analyst_pass=True, web_search_provider="tavily", web_search_api_key="test-key")
+        call = ToolCall(id="w1", name="web_fact", arguments='{"kind":"news","query":"Boston Celtics recent news 2026-12-12"}')
+        turns = [
+            ModelTurn(reply="", model="test-model", usage=TokenUsage(input_tokens=9, output_tokens=2), tool_calls=(call,)),
+            ModelTurn(reply="【市场】内部备忘录：主队略优", model="test-model",
+                      usage=TokenUsage(input_tokens=10, output_tokens=4), tool_calls=()),
+        ]
+        found = {"call": "web_fact", "ok": True, "data": {
+            "provider": "tavily", "query": "Boston Celtics recent news 2026-12-12",
+            "results": [{"title": "Celtics guard out", "url": "https://www.espn.com/nba/story/9",
+                         "snippet": "Celtics guard out", "grade": "B"}],
+            "dropped": 0, "attempts": 1}}
+
+        async def provider(*_):
+            yield TextDelta("分析")
+            yield ChatResponse(reply="分析", model="test-model")
+
+        payload = {"messages": [{"role": "user", "content": "凯尔特人这场怎么看"}]}
+        with patch("app.services.chat.service.request_json", new_callable=AsyncMock, side_effect=turns) as ask, \
+                patch("app.services.chat.service.tools.web", return_value=found) as web, \
+                patch("app.services.chat.service.stream_model", side_effect=provider) as stream:
+            response = await self.client.post("/api/v1/chat/stream", json=payload)
+        self.assertEqual(response.status_code, 200)
+        events = sse_events(response.text)
+        self.assertEqual([name for name, _ in events], ["analysis", "delta", "done"])
+        self.assertNotIn("web_fact", response.text)
+        self.assertNotIn("Celtics guard out", response.text)
+        self.assertNotIn("tavily", response.text)
+        self.assertEqual(web.call_count, 1)
+        self.assertEqual(ask.call_count, 2)
+        instructions = stream.call_args.args[2]
+        self.assertIn("内部备忘录", instructions)
+        self.assertIn("<analyst_notes>", instructions)
+        self.assertNotIn("Celtics guard out", instructions)
+        self.assertEqual(events[-1][1]["usage"], {"input_tokens": 19, "output_tokens": 6})
 
     async def test_failure_after_start_is_error_event_and_lock_is_released(self):
         async def provider(*_):
@@ -617,11 +743,16 @@ class ChatPromptTests(unittest.TestCase):
         lock = json.loads((self.dir / "versions.lock.json").read_text(encoding="utf-8"))
         return lock["addons"]["agent"]
 
+    def analyst_version(self) -> str:
+        lock = json.loads((self.dir / "versions.lock.json").read_text(encoding="utf-8"))
+        return lock["addons"]["analyst"]
+
     def test_repository_prompts_are_recorded(self):
         # 失败说明提示词被修改但没有记录：运行 $chat-prompt-maintenance。
         self.assertEqual(chat_prompt.check(), [])
         self.assertTrue(chat_prompt.build().locked)
         self.assertTrue(chat_prompt.agent_prompt().locked)
+        self.assertTrue(chat_prompt.analyst_prompt().locked)
 
     def test_agent_block_is_versioned_and_separate_from_the_static_prompt(self):
         version = self.agent_version()
@@ -630,6 +761,18 @@ class ChatPromptTests(unittest.TestCase):
         self.assertTrue(block.text.startswith(f"# {version}"))
         self.assertIn("{max_calls}", block.text)
         self.assertNotIn("本轮可以用工具取数据", chat_prompt.build().text)
+        self.assertNotIn(block.text, chat_prompt.build().text)
+
+    def test_analyst_block_is_versioned_and_separate_from_the_static_prompt(self):
+        version = self.analyst_version()
+        block = chat_prompt.analyst_prompt()
+        self.assertEqual(block.versions, (version,))
+        self.assertTrue(block.text.startswith(f"# {version}"))
+        self.assertIn("不对用户显示", block.text)
+        self.assertIn("最强反例", block.text)
+        self.assertIn("hold 不能靠网页解除", block.text)
+        self.assertIn("先估两队，再看市场", chat_prompt.build().text)
+        self.assertNotIn("<analyst_notes>", chat_prompt.build().text)
         self.assertNotIn(block.text, chat_prompt.build().text)
 
     def test_agent_block_edit_without_record_fails(self):
@@ -649,18 +792,20 @@ class ChatPromptTests(unittest.TestCase):
         with self.assertRaises(chat_prompt.ChatPromptError):
             chat_prompt.addon("agent", self.dir)
 
-    def test_rebuilding_a_lost_lock_derives_the_only_agent_version(self):
-        # 锁文件丢了重新生成时，只有一个 agent 版本就不必再手传 --addon。
+    def test_rebuilding_a_lost_lock_derives_the_only_versions_of_each_addon(self):
+        # 锁文件丢了重新生成时，每个附加块只有一个版本就不必再手传 --addon。
         # 仓库里新旧版本会同时在，这里先只留当前版本，才谈得上「唯一」。
         active = self.active()
-        keep = self.agent_version()
-        folder = self.dir / "modules" / "agent"
-        for item in folder.glob("chat_agent_v*.md"):
-            if item.stem != keep:
-                item.unlink()
+        keep_agent = self.agent_version()
+        keep_analyst = self.analyst_version()
+        for name, keep in (("agent", keep_agent), ("analyst", keep_analyst)):
+            folder = self.dir / "modules" / name
+            for item in folder.glob(f"chat_{name}_v*.md"):
+                if item.stem != keep:
+                    item.unlink()
         (self.dir / "versions.lock.json").unlink()
         lock = chat_prompt.update_lock(self.dir, active)
-        self.assertEqual(lock["addons"], {"agent": keep})
+        self.assertEqual(lock["addons"], {"agent": keep_agent, "analyst": keep_analyst})
         self.assertEqual(chat_prompt.check(self.dir), [])
 
     def test_two_candidate_agent_versions_must_be_chosen_explicitly(self):
@@ -676,11 +821,26 @@ class ChatPromptTests(unittest.TestCase):
         # 锁文件被手工改成指向静态块时，不能把别的正文当工具规则用。
         self.set_addon("chat_output_v7")
         self.assertTrue(any("必须是 chat_agent_v" in p for p in chat_prompt.check(self.dir)))
-        with self.assertRaises(chat_prompt.ChatPromptError):
+        with self.assertRaises(chat_prompt.ChatPromptError) as caught:
             chat_prompt.addon("agent", self.dir)
+        self.assertIn("必须是 chat_agent_v", str(caught.exception))
+
+    def test_analyst_block_must_be_its_own_version_and_registered(self):
+        lock_path = self.dir / "versions.lock.json"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        lock["addons"]["analyst"] = "chat_output_v7"
+        lock_path.write_text(json.dumps(lock, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.assertTrue(any("必须是 chat_analyst_v" in p for p in chat_prompt.check(self.dir)))
+        with self.assertRaises(chat_prompt.ChatPromptError) as caught:
+            chat_prompt.addon("analyst", self.dir)
+        self.assertIn("必须是 chat_analyst_v", str(caught.exception))
 
     def test_agent_block_must_be_registered_in_files(self):
-        self.set_addon("chat_agent_v9")
+        # 删除测试副本中的登记，保留提示词文件，版本升级后也能验证这项约束。
+        lock_path = self.dir / "versions.lock.json"
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        del lock["files"][self.agent_version()]
+        lock_path.write_text(json.dumps(lock), encoding="utf-8")
         with self.assertRaises(chat_prompt.ChatPromptError):
             chat_prompt.addon("agent", self.dir)
 
@@ -691,12 +851,21 @@ class ChatPromptTests(unittest.TestCase):
         with self.assertRaises(chat_prompt.ChatPromptError):
             chat_prompt.addon("agent", self.dir)
 
-    def test_active_prompt_delegates_routine_predictions_to_the_server_card(self):
+    def test_active_prompt_separates_analysis_from_official_records(self):
         built = chat_prompt.build()
-        self.assertIn("side=Pass 必须观望", built.text)
-        self.assertIn("不得把观望升级", built.text)
-        self.assertIn("不能改写原卡", built.text)
+        self.assertIn("status=pass 或 side=Pass 表示程序不给出正式倾向", built.text)
+        self.assertIn("优势不足则记观望，综合估分保留", built.text)
+        self.assertIn("不得把程序观望写成“明确推荐”", built.text)
+        self.assertIn("不得改写原卡", built.text)
         self.assertIn("情景是假设", built.text)
+        self.assertIn("hold 只拦截该玩法的正式方向", built.text)
+        self.assertIn("analysis.disclosures 是分析卡给出的必披露事实清单", built.text)
+        self.assertIn("listed_since 是本地第一次在名单里看到该球员的采集时间", built.text)
+        self.assertIn("正文如给出取舍，须与最终记录一致", built.text)
+        self.assertIn("单场预测短答只带影响估分的主要限制", built.text)
+        self.assertIn("只问预测时，正文只给估分和依据", built.text)
+        self.assertIn("接近盘口、压线、无可用报价或正式记录为观望时，照样给出有依据的主判", built.text)
+        self.assertIn("不要用旧格式“最终让分：观望，倾向马刺 -4.5”", built.text)
         self.assertNotIn("休息差、伤病等写成", built.text)
         self.assertNotIn("预计范围以共识线为基准向倾向一侧调整 0 到 3 分", built.text)
         self.assertLess(len(built.text), 7500)
@@ -708,6 +877,16 @@ class ChatPromptTests(unittest.TestCase):
         self.assertIn("total.point 为实际总分线", prompt)
         self.assertIn("报价差或移动不能当作得分证据", prompt)
         self.assertNotIn("让分因素中的 ours 和 market_value 是主队净胜分", prompt)
+
+    def test_incomplete_inputs_have_analysis_fallbacks_without_stale_picks(self):
+        prompt = chat_prompt.build().text
+        self.assertIn("先按近期实际球队整体表现延续来判断", prompt)
+        self.assertIn("saved_only 和 unpriced 仍给有依据的比赛估分，正式方向观望", prompt)
+        self.assertIn("跳过相应的“我的…判断”行", prompt)
+        self.assertIn("单场赛前默认短答，每项先给唯一综合预测", prompt)
+        self.assertNotIn("正式记录（通过风险复核才列方向）", prompt)
+        self.assertIn("pace_window", chat_prompt.analyst_prompt().text)
+        self.assertIn("报价无法核实时保留估分及比赛依据", chat_prompt.agent_prompt().text)
 
     def test_assembly_order_and_stable_hash(self):
         built = chat_prompt.build(self.dir)

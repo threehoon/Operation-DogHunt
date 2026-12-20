@@ -6,7 +6,7 @@ import { marketOf } from '@/components/odds/lines'
 import MarketQuote from '@/components/odds/MarketQuote.vue'
 import { oddsSelection } from '@/stores/oddsSelection'
 import { board, boardStale, model, now } from '@/stores/system'
-import { MAX_QUESTIONS, type Turn } from './types'
+import { type Turn } from './types'
 
 const props = defineProps<{ turns: Turn[]; loading: boolean; sample: boolean }>()
 
@@ -53,7 +53,8 @@ const selected = computed(() => {
           <MarketQuote :market="marketOf(selected.book, 'spreads')" kind="spreads" :away="selected.event.away_team" :home="selected.event.home_team" :now="now" />
           <MarketQuote :market="marketOf(selected.book, 'totals')" kind="totals" :away="selected.event.away_team" :home="selected.event.home_team" :now="now" />
         </div>
-        <p class="context-note">只使用这场比赛、这家平台的报价。</p>
+        <p v-if="!board.loading && (!selected.event || !selected.book)" class="context-note">保存的比赛或平台已不在当前快照中，请重新选场。</p>
+        <p v-else class="context-note">只使用这场比赛、这家平台的报价。</p>
         <button type="button" class="btn btn--sm" :disabled="loading" @click="oddsSelection = null">取消选场</button>
       </template>
       <p v-else class="context-note">未选场：提问会参考全部已保存的比赛。</p>
@@ -65,13 +66,13 @@ const selected = computed(() => {
         <p class="context-note">正在显示示例对话，没有调用模型，也不计入提问次数。</p>
       </template>
       <template v-else>
-        <div class="meter" role="img" :aria-label="`本轮已提问 ${questions} 次，最多 ${MAX_QUESTIONS} 次`">
-          <div class="meter-head"><span>提问</span><strong class="num">{{ questions }}<small> / {{ MAX_QUESTIONS }}</small></strong></div>
-          <div class="meter-bar"><i :style="{ transform: `scaleX(${questions / MAX_QUESTIONS})` }"></i></div>
+        <div class="meter" role="img" :aria-label="`本轮已提问 ${questions} 次`">
+          <div class="meter-head"><span>提问</span><strong class="num">{{ questions }} 次</strong></div>
         </div>
         <div class="snapshot">
           <div class="snapshot-row"><span>模型</span><strong>{{ model.status?.configured ? model.status.model : '未配置' }}</strong></div>
-          <div class="snapshot-row"><span>单次最长等待</span><strong class="num">{{ model.status ? `${model.status.timeout_seconds} 秒` : '—' }}</strong></div>
+          <div class="snapshot-row"><span>分析方式</span><strong>{{ model.status?.analyst_pass ? '后台推演 → 回答' : '单次回答' }}</strong></div>
+          <div class="snapshot-row"><span>回答最长等待</span><strong class="num">{{ model.status ? `${model.status.timeout_seconds * (model.status.analyst_pass ? 2 : 1)} 秒` : '—' }}</strong></div>
           <div v-if="tokens.input + tokens.output" class="snapshot-row"><span>累计 tokens</span><strong class="num">输入 {{ tokens.input }} · 输出 {{ tokens.output }}</strong></div>
         </div>
       </template>
@@ -81,7 +82,7 @@ const selected = computed(() => {
       <h2 class="label">使用边界</h2>
       <ul class="limits">
         <li>保存的报价可能过期，不含实时比分或伤病。</li>
-        <li>切换页面保留对话；刷新或关闭网站后清空，尚未长期保存。</li>
+        <li>本标签页刷新可恢复。长对话仅发送早期要求摘录与近期问答。</li>
         <li>请求不会自动重试；等待超时后，中转站可能仍已计费。</li>
       </ul>
     </section>

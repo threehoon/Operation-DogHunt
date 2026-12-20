@@ -10,7 +10,8 @@ export async function getModelStatus(): Promise<ModelStatus> {
     !('configured' in result) || typeof result.configured !== 'boolean' ||
     !('model' in result) || (typeof result.model !== 'string' && result.model !== null) ||
     !('timeout_seconds' in result) || typeof result.timeout_seconds !== 'number' ||
-    result.timeout_seconds < 5 || result.timeout_seconds > 300
+    result.timeout_seconds < 5 || result.timeout_seconds > 300 ||
+    !('analyst_pass' in result) || typeof result.analyst_pass !== 'boolean'
   ) throw new Error('模型配置状态格式不正确，请检查后端。')
   return result as ModelStatus
 }
@@ -21,7 +22,7 @@ export async function getModelStatus(): Promise<ModelStatus> {
  * sessionId 是本次对话的编号：同一次对话里追问沿用后端钉住的那份快照，换对话就传新的，服务端才重新取数。
  * 中途失败会抛错，已显示的文字和分析卡不算交付，调用方应丢弃。
  */
-export async function streamChat(messages: ChatMessage[], timeoutSeconds: number, oddsSelection: { event_id: string; bookmaker_key: string } | null, handlers: ChatHandlers, sessionId: string | null = null): Promise<ChatResponse> {
+export async function streamChat(messages: ChatMessage[], timeoutSeconds: number, oddsSelection: { event_id: string; bookmaker_key: string } | null, handlers: ChatHandlers, sessionId: string | null = null, signal?: AbortSignal, onTrace?: (id: string) => void): Promise<ChatResponse> {
   let final: ChatResponse | null = null
   let failure = ''
   const trace = await postStream('/chat/stream', { messages, odds_selection: oddsSelection, session_id: sessionId }, (timeoutSeconds + 10) * 1000, ({ event, data }) => {
@@ -34,7 +35,7 @@ export async function streamChat(messages: ChatMessage[], timeoutSeconds: number
     } else if (event === 'delta' && typeof data === 'object' && data !== null && 'text' in data && typeof data.text === 'string') handlers.onText(data.text)
     else if (event === 'done' && isChatResponse(data)) final = data
     else if (event === 'error') failure = typeof data === 'object' && data !== null && 'detail' in data && typeof data.detail === 'string' ? data.detail : '模型回答失败，本次未交付结果，请手动重试。'
-  })
+  }, signal, onTrace)
   if (failure) throw new TraceError(failure, trace)
   if (!final) throw new TraceError('与后端的连接提前结束，没有收到完整回答，请手动重试。', trace)
   return { ...(final as ChatResponse), requestId: trace }

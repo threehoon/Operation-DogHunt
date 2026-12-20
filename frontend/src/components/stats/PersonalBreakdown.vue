@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { cashTime } from '@/components/records/wagerDisplay'
 import { metrics, type Market, type Metric, type Overview } from '@/types/statistics'
-import { coreMetrics, rates, tone, yuan } from './personal'
+import { coreMetrics, metricTone, rates, yuan } from './personal'
 
 const props = defineProps<{ report: Overview; games: boolean }>()
 defineEmits<{ inspect: [metric: Metric, options: { game?: string; market?: Market }]; toggle: [games: boolean] }>()
@@ -22,12 +22,12 @@ const streak = computed(() => props.report.streak)
           <p>峰值 {{ drawdown.peak_at ? cashTime(drawdown.peak_at) : '区间起点' }} · 谷值 {{ cashTime(drawdown.trough_at) }}</p>
           <p>{{ drawdown.recovered_at ? `恢复于 ${cashTime(drawdown.recovered_at)}` : '区间内尚未恢复' }}（北京时间）</p>
         </template>
-        <p v-else>{{ drawdown.amount === null ? '暂无可计算的净额' : '区间内无回撤' }}</p>
+        <p v-else>{{ drawdown.amount === null ? '暂无现金入账，无法计算回撤' : '区间内无回撤' }}</p>
       </div>
       <div>
         <h3 class="section-title">连续胜负 <span>{{ streak.current ? `当前 ${streak.length} 连${streak.current === 'win' ? '胜' : '负'}` : '—' }}</span></h3>
         <p>最长连胜 {{ streak.wins ?? '—' }} · 最长连负 {{ streak.losses ?? '—' }}</p>
-        <p>按实际结算顺序，跳过走盘和作废。</p>
+        <p>只看已核对且有实际结算时间的输赢，按结算顺序计算。</p>
       </div>
     </div>
     <div class="seg" role="group" aria-label="分组方式">
@@ -42,7 +42,7 @@ const streak = computed(() => props.report.streak)
           <th scope="row"><button @click="$emit('inspect', 'records', row.filter)">{{ row.label }}</button></th>
           <td class="right">{{ row.summary.count }}</td>
           <td v-for="metric in coreMetrics" :key="metric" class="right">
-            <button :class="metric === 'net' || metric === 'roi' ? tone(row.summary[metric]) : ''" :aria-label="`${row.label} ${metrics[metric]} ${row.values[metric]}`" @click="$emit('inspect', metric, row.filter)">{{ row.values[metric] }}</button>
+            <button :class="metricTone(row.summary, metric)" :aria-label="`${row.label} ${metrics[metric]} ${row.values[metric]}`" @click="$emit('inspect', metric, row.filter)">{{ row.values[metric] }}</button>
           </td>
         </tr></tbody>
       </table>

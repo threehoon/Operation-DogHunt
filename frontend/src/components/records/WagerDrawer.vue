@@ -388,8 +388,10 @@ function dismiss() {
     <template #title><h2 class="wager-drawer-title">{{ title }}</h2></template>
     <template v-if="mode === 'detail' && latest">
       <WagerSnapshot :row="latest" />
+      <p v-if="latest.reconciliation && !latest.statistics.net_counted" class="alert alert--warn drawer-feedback">现金未入账：{{ latest.statistics.reasons.join('、') }}。</p>
+      <p v-else-if="!latest.reconciliation" class="alert drawer-feedback">{{ latest.statistics.counted ? '已计入战绩。' : '待结算。' }}核对实际净额后即可查看盈亏。</p>
       <div class="page-actions cash-actions">
-        <button type="button" class="btn btn--primary" @click="emit('reconcile', latest, false)">{{ latest.reconciliation ? '订正核对' : '核对结算' }}</button>
+        <button type="button" class="btn btn--primary" @click="emit('reconcile', latest, false)">{{ latest.reconciliation ? (latest.statistics.net_counted ? '订正核对' : '补齐结算信息') : '核对结算，记录盈亏' }}</button>
         <button v-if="latest.reconciliation" type="button" class="btn btn--amber" @click="emit('reconcile', latest, true)">撤销核对</button>
       </div>
     </template>
@@ -409,8 +411,8 @@ function dismiss() {
       <form id="wager-form" ref="form" novalidate @input="draftChanged = true" @change="draftChanged = true" @submit.prevent="proceed" @compositionstart="composing = true" @compositionend="composing = false">
         <fieldset class="form-body" :disabled="busy || retryCreate !== null">
           <h3 v-if="reviewed" class="section-title current-draft">当前草稿</h3>
-          <p v-if="latest?.reconciliation" class="alert alert--warn drawer-feedback">更改结算结果或影响核算的原始字段后，此笔将退出统计，需重新核对。仅改备注不受影响。</p>
-          <p v-else-if="mode === 'settle'" class="alert drawer-feedback">仅标记输赢，不确认现金。要计入实际盈亏，请在详情中核对结算。</p>
+          <p v-if="latest?.reconciliation" class="alert alert--warn drawer-feedback">更改结算结果或影响核算的原始字段后，战绩按新状态更新，盈亏需重新核对。仅改备注不受影响。</p>
+          <p v-else-if="mode === 'settle'" class="alert drawer-feedback">标记结算后自动更新战绩。要记录盈亏，请回到详情核对实际净额和结算时间。</p>
           <div v-if="mode === 'settle'" class="settlement-field">
             <label for="wager-settlement">结算状态</label>
             <select id="wager-settlement" v-model="settlement" class="select"><option v-for="status in wagerStatuses" :key="status" :value="status">{{ statusLabel[status] }}</option></select>

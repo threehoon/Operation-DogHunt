@@ -45,6 +45,14 @@ const groups = computed(() => {
 /** 演示盘口生效时，真实后端到底是什么情况，如实写在提示带里。 */
 const realState = computed(() => `真实状态：${board.error || board.data?.message || '后端没有可显示的比赛'}`)
 const stale = computed(() => !boardIsDemo.value && boardStale.value)
+const EXTRAS_LABELS: Record<string, string> = { schedule: '赛程', injuries: '伤病', team_stats: '球队效率', season: '整季比分' }
+const extrasFailed = computed(() => {
+  if (boardIsDemo.value) return []
+  const steps = board.data?.extras?.steps ?? {}
+  return Object.entries(steps)
+    .filter(([, step]) => step.status === 'failed')
+    .map(([key, step]) => step.message || `${EXTRAS_LABELS[key] ?? key}未更新`)
+})
 
 function dayLabel(day: string) {
   const label = day === today.value ? '今天' : day === tomorrow.value ? '明天' : new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', weekday: 'long' }).format(new Date(`${day}T12:00:00+08:00`))
@@ -92,6 +100,7 @@ onMounted(() => {
     <div v-if="!boardIsDemo" class="alerts">
       <p v-if="board.error" class="alert alert--bad" role="alert">{{ board.error }}<template v-if="board.data?.events.length"> 当前仍显示原有快照，采集时间见上方。</template><TraceLink v-if="board.errorTrace" :id="board.errorTrace" /></p>
       <p v-else-if="board.refreshed" class="alert alert--ok" role="status">更新成功，已保存 {{ board.data?.events.length ?? 0 }} 场比赛。<template v-if="board.data?.quota?.last != null">本次消耗 {{ board.data.quota.last }} credits。</template></p>
+      <p v-if="extrasFailed.length" class="alert alert--warn" role="status">盘口已保存，但后台资料有 {{ extrasFailed.length }} 项未更新：{{ extrasFailed.join('；') }}。相关分析会按旧快照或缺失处理，请稍后重新更新或先手动核实。</p>
       <p v-if="stale" class="alert alert--warn">采集已超过 15 分钟或时间异常，以下为保存的赛前报价，请手动更新。</p>
     </div>
 

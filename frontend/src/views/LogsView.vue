@@ -195,7 +195,8 @@ const summary = computed(() => detail.value?.summary ?? null)
             <button type="button" role="tab" :aria-selected="tab === 'archive'" :aria-pressed="tab === 'archive'" :disabled="!detail.archive" :title="detail.archive ? '' : '只有聊天会存档完整输入与回答，且只保留最近 200 次'" @click="tab = 'archive'">聊天存档</button>
           </div>
           <TraceTimeline v-if="tab === 'timeline'" :entries="detail.entries" />
-          <TraceChatArchive v-else-if="detail.archive" :archive="detail.archive" />
+          <TraceChatArchive v-else-if="detail.archive" :key="summary.trace_id"
+            :archive="detail.archive" :trace-id="summary.trace_id" />
         </template>
       </div>
     </div>

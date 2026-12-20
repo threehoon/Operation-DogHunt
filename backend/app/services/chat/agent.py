@@ -25,7 +25,8 @@ from app.services.chat.prompt import ChatPrompt, ChatPromptError, agent_prompt
 logger = logging.getLogger(__name__)
 
 # 工具结果拼进提示的总预算；超出时只保留最近几次，避免把上下文撑爆。
-TRANSCRIPT_BUDGET_CHARS = 12000
+# 联网结果每条最多约 600 字，额度 4 次检索加本地资料可能超过 12k，保留全部已核实资料。
+TRANSCRIPT_BUDGET_CHARS = 24000
 
 def _addon() -> ChatPrompt:
     """工具规则来自版本锁（modules/agent/）里的当前版本；缺失或未登记就报错，不退回内置文本。"""
@@ -150,8 +151,7 @@ def prompt(instructions: str, results: list[dict], settings: Settings) -> str:
 
 
 def _offline(messages: list[ChatMessage]) -> bool:
-    return any(word in message.content for message in messages if message.role == 'user'
-               for word in ('不要联网','不联网','别联网','仅本地','离线','不要搜索','禁止联网','不要上网','不要查网'))
+    return tools.offline(messages)
 
 
 def _preflight(settings: Settings, messages: list[ChatMessage], payload: dict) -> ToolCall | None:
@@ -213,13 +213,26 @@ async def _plan_stream(settings: Settings, messages: list[ChatMessage], instruct
             index = len(results) + 1
             yield ToolStarted(call.name, index)
             began = monotonic()
-            allow_web = call.name == tools.WEB_TOOL and web_used < settings.chat_agent_max_web_calls
-            if allow_web:
-                web_used += 1
-            if call.name == tools.WEB_TOOL and _offline(messages):
-                result = {'call_id': call.id, 'call': call.name, 'ok': False, 'error': '对话要求仅本地分析，已禁止联网'}
+            if call.name == tools.WEB_TOOL:
+                arguments = _arguments(call)
+                if arguments is None:
+                    result = {"call_id": call.id, "call": call.name, "ok": False,
+                              "error": "工具参数不是合法 JSON 对象，这次调用没有执行。"}
+                elif _offline(messages):
+                    result = {'call_id': call.id, 'call': call.name, 'ok': False, 'error': '对话要求仅本地分析，已禁止联网'}
+                else:
+                    _, problem = tools.normalize_web(arguments)
+                    if problem:
+                        # 参数不合格（缺 kind、查询过长等）不占联网额度，模型下一轮可改写重试。
+                        result = {"call_id": call.id, "call": call.name, "ok": False, "error": problem}
+                    elif web_used >= settings.chat_agent_max_web_calls:
+                        result = {"call_id": call.id, "call": call.name, "ok": False,
+                                  "error": f"本次回答的联网次数已用完（{settings.chat_agent_max_web_calls} 次），只能引用已取回的资料。"}
+                    else:
+                        web_used += 1
+                        result = await _execute(call, settings, payload, allow_web=True)
             else:
-                result = await _execute(call, settings, payload, allow_web=allow_web)
+                result = await _execute(call, settings, payload, allow_web=False)
             results.append(result)
             spent = int((monotonic() - began) * 1000)
             uses.append((call.name, bool(result.get("ok", True)), spent))

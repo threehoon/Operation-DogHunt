@@ -74,7 +74,7 @@ function move(delta: number) {
 <template>
   <section v-if="series.length" class="panel panel-pad panel--ticks">
     <header>
-      <h3 class="section-title">累计净盈亏（元）</h3>
+      <h3 class="section-title">累计现金净额（元）</h3>
       <button type="button" class="btn" :aria-expanded="table" @click="table = !table">{{ table ? '收起逐日表' : '查看逐日表' }}</button>
     </header>
     <template v-if="chart && current">

@@ -10,9 +10,10 @@ import { dateTime, price } from '@/components/odds/format'
 import RecordDrawer from '@/components/records/RecordDrawer.vue'
 import RecordFilters from '@/components/records/RecordFilters.vue'
 import WagerDrawer from '@/components/records/WagerDrawer.vue'
-import { downloadCsv, recordsToCsv } from '@/components/records/csv'
+import { downloadCsv, recordsToCsv, wagersCsv } from '@/components/records/csv'
 import {
-  checkFilters, detailLabel, fieldDisplay, filterLabel, matchupTime, statusLabel, statusTone, wagerAmount, wagerMatch,
+  canCompleteStatistics, checkFilters, confirmedNetTotals, detailLabel, exclusionSummary, fieldDisplay, filterLabel,
+  matchupTime, signedMoney, statisticsTotals, statusLabel, statusTone, wagerAmount, wagerMatch,
 } from '@/components/records/wagerDisplay'
 import { MARKET_LABEL, STATE_LABEL, STATE_TONE, matchup, percent, pickText, stateOf, units } from '@/components/records/labels'
 import type { RecordState } from '@/components/records/labels'
@@ -56,6 +57,16 @@ let listing: AbortController | null = null
 const hasFilter = computed(() => Boolean(filter.game_date || filter.status || filter.check))
 const selectable = computed(() => wagers.value.filter(row => !row.reconciliation))
 const chosen = computed(() => selectable.value.filter(row => marked.value.includes(row.id)))
+/* 盈亏按已确认净额分币种汇总；战绩与现金入账分别读取后端 statistics。 */
+const confirmedTotals = computed(() => confirmedNetTotals(wagers.value))
+const confirmedNetText = computed(() => confirmedTotals.value.length
+  ? confirmedTotals.value.map(item => signedMoney(String(item.total), item.currency)).join(' · ') : '—')
+const confirmedNetCount = computed(() => confirmedTotals.value.reduce((sum, item) => sum + item.count, 0))
+const statsTotals = computed(() => statisticsTotals(wagers.value))
+const statsNetText = computed(() => statsTotals.value.net === null ? '—' : signedMoney(String(statsTotals.value.net), 'CNY'))
+const reviewedUncounted = computed(() => wagers.value.filter(row => row.reconciliation && !row.statistics.net_counted))
+const pendingFix = computed(() => wagers.value.filter(canCompleteStatistics))
+const exclusionText = computed(() => exclusionSummary(reviewedUncounted.value))
 const groups = computed(() => {
   const grouped = new Map<string, BetRecord[]>()
   for (const row of wagers.value) {
@@ -316,6 +327,10 @@ onBeforeUnmount(() => listing?.abort())
         <label class="filter"><span class="label">结算状态</span><select v-model="filter.status" class="select" @change="applyFilter"><option value="">全部状态</option><option value="pending">待结算</option><option value="win">赢</option><option value="loss">输</option><option value="push">走盘</option><option value="void">作废</option></select></label>
         <label class="filter"><span class="label">核对状态</span><select v-model="filter.check" class="select" @change="applyFilter"><option v-for="(label, key) in checkFilters" :key="key" :value="key">{{ label }}</option></select></label>
         <button type="button" class="btn" :disabled="!hasFilter" @click="clearFilters">清除筛选</button>
+        <button v-if="phase === 'ready' && wagers.length" type="button" class="btn"
+          :disabled="stale || loadingMore || wagers.length !== total" @click="downloadCsv('DogHunt-真实注单.csv', wagersCsv(wagers))">
+          {{ wagers.length === total ? '导出注单 CSV' : '加载全部后可导出' }}
+        </button>
         <button v-if="selectable.length && !stale && phase === 'ready'" class="btn btn--primary" :disabled="!chosen.length || reading" @click="beginCheck(chosen)">批量核对（{{ chosen.length }}）</button>
         <RouterLink class="link" :to="returnPath">效果统计</RouterLink>
         <span v-if="phase === 'ready'" class="text-3 filter-note">共 {{ total }} 笔 · 时间均为北京时间</span>
@@ -337,7 +352,26 @@ onBeforeUnmount(() => listing?.abort())
         </template>
       </EmptyState>
       <div v-else class="wager-list">
-        <div class="wager-head" aria-hidden="true"><span>比赛 / 开赛时间</span><span>玩法 / 下注内容</span><span class="right">盘口 / 成交赔率</span><span class="right">金额 / 币种</span><span>结算状态</span><span>核对状态</span><span class="right">操作</span></div>
+        <section class="panel wager-summary" aria-label="当前显示注单的战绩、盈亏与现金入账">
+          <div class="summary-item">
+            <span class="label">已核对净额</span>
+            <strong class="num">{{ confirmedNetText }}</strong>
+            <small>{{ confirmedNetCount }} 笔已填实际净额 · 按当前显示 {{ wagers.length }} 笔</small>
+          </div>
+          <div class="summary-item">
+            <span class="label">已计入个人战绩</span>
+            <strong class="num">{{ statsTotals.counted }} 笔</strong>
+            <small>现金入账 {{ statsTotals.netCount }} 笔 · 入账净额 {{ statsNetText }}</small>
+          </div>
+          <div v-if="reviewedUncounted.length" class="summary-item summary-item--warn">
+            <span class="label">已核对但现金未入账</span>
+            <strong class="num">{{ reviewedUncounted.length }} 笔</strong>
+            <small>{{ exclusionText }}</small>
+            <button v-if="pendingFix.length" type="button" class="btn btn--primary btn--sm" :disabled="stale" @click="beginCheck(pendingFix)">补齐结算信息（{{ pendingFix.length }}）</button>
+            <small v-if="pendingFix.length" class="text-3">只补当前显示的 {{ pendingFix.length }} 笔</small>
+          </div>
+        </section>
+        <div class="wager-head" aria-hidden="true"><span>比赛 / 开赛时间</span><span>玩法 / 下注内容</span><span class="right">盘口 / 成交赔率</span><span class="right">金额 / 币种</span><span>结算状态</span><span class="right">盈亏 / 统计</span><span>核对状态</span><span class="right">操作</span></div>
         <section v-for="group in groups" :key="group.day" class="panel wager-group" :aria-labelledby="`wager-day-${group.day}`">
           <h2 :id="`wager-day-${group.day}`" class="section-title wager-day">{{ group.day }}（美东）<small>{{ group.rows.length }} 笔</small></h2>
           <ul class="wager-rows">
@@ -346,7 +380,23 @@ onBeforeUnmount(() => listing?.abort())
               <div class="cell trade"><span class="cell-label">玩法 / 下注内容</span><span v-if="row.market || row.market_type" class="tag">{{ row.market || fieldDisplay('market_type', row.market_type) }}</span><span class="pick">{{ row.selection ?? '—' }}</span></div>
               <div class="cell numbers"><span class="cell-label">盘口 / 成交赔率</span><b class="num">{{ row.line ?? '—' }}</b><span class="num text-2">{{ row.odds ?? '—' }}</span></div>
               <div class="cell numbers"><span class="cell-label">金额 / 币种</span><b class="num">{{ wagerAmount(row) }}</b></div>
-              <div class="cell status"><span class="cell-label">结算状态</span><span class="tag" :class="statusTone[row.status]">{{ statusLabel[row.status] }}</span></div>
+              <div class="cell status"><span class="cell-label">结算状态</span><span class="tag" :class="statusTone[row.status]">{{ statusLabel[row.status] }}</span><small v-if="row.statistics.counted">已计战绩</small></div>
+              <div class="cell stats">
+                <span class="cell-label">盈亏 / 统计</span>
+                <template v-if="row.reconciliation">
+                  <b v-if="row.reconciliation.actual_net !== null" class="num" :class="{ pos: Number(row.reconciliation.actual_net) > 0, neg: Number(row.reconciliation.actual_net) < 0 }">{{ signedMoney(row.reconciliation.actual_net, row.reconciliation.currency) }}</b>
+                  <span v-else class="text-2">未填净额</span>
+                  <small v-if="row.statistics.net_counted" class="stats-ok">现金已入账</small>
+                  <template v-else>
+                    <small class="stats-warn">现金未入账 · {{ row.statistics.reasons.join('、') }}</small>
+                    <button v-if="canCompleteStatistics(row)" type="button" class="btn btn--sm stats-fix" :disabled="stale" :aria-label="`补齐 ${wagerMatch(row.game)} 的结算信息`" @click="beginCheck([row])">补齐</button>
+                  </template>
+                </template>
+                <template v-else>
+                  <span class="text-2">—</span>
+                  <small v-if="row.statistics.counted">现金待核对</small>
+                </template>
+              </div>
               <div class="cell check">
                 <span class="cell-label">核对状态</span>
                 <label v-if="!row.reconciliation" class="choose">
@@ -363,7 +413,7 @@ onBeforeUnmount(() => listing?.abort())
       <div v-if="phase === 'ready' && !stale && wagers.length < total" class="wager-more">
         <button type="button" class="btn" :disabled="loadingMore" @click="load(false)">{{ loadingMore ? '加载中…' : `加载更多（还有 ${total - wagers.length} 笔）` }}</button>
       </div>
-      <p class="page-note">只记录已经下注的比赛，不生成预测；玩法、盘口、赔率、金额和备注都可以稍后补，赛后回到详情标记结算。</p>
+      <p class="page-note">标记结算后，结果自动计入个人战绩。在详情中核对实际净额后可查看盈亏；人民币净额还需填写实际结算时间才会计入现金统计。</p>
     </template>
 
     <RecordDrawer v-if="showingDemo && selected" v-model:open="open" :record="selected" demo />
@@ -386,7 +436,15 @@ onBeforeUnmount(() => listing?.abort())
 .wager-stale { justify-content: space-between; align-items: center; margin-bottom: 12px; }
 .wager-loading p { margin: 0; }
 .wager-list { container-type: inline-size; display: grid; gap: 16px; }
-.wager-head, .wager-row { display: grid; grid-template-columns: minmax(150px, 1.25fr) minmax(180px, 1.5fr) minmax(104px, .7fr) minmax(104px, .7fr) 76px 92px 60px; gap: 16px; align-items: center; }
+.wager-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px 24px; padding: 16px 22px; align-items: start; }
+.summary-item { display: grid; gap: 4px; justify-items: start; min-width: 0; }
+.summary-item strong { font-size: 20px; font-weight: 650; overflow-wrap: anywhere; }
+.summary-item small { font-size: 11px; line-height: 1.5; color: var(--text-3); }
+.summary-item--warn { padding-left: 14px; border-left: 2px solid var(--amber); }
+.cell.stats { display: grid; gap: 4px; justify-items: end; text-align: right; overflow-wrap: anywhere; }
+.cell.stats b { font-weight: 650; }
+.cell.stats .stats-fix { justify-self: end; margin-top: 2px; min-height: 30px; padding: 0 10px; }
+.wager-head, .wager-row { display: grid; grid-template-columns: minmax(130px, 1.1fr) minmax(146px, 1.3fr) minmax(82px, .65fr) minmax(82px, .65fr) 56px minmax(132px, 1.05fr) 78px 48px; gap: 14px; align-items: center; }
 .wager-head { padding: 0 22px 10px; font-size: 12px; letter-spacing: .06em; color: var(--text-3); }
 .wager-head .right { text-align: right; }
 .wager-group { overflow: hidden; }
@@ -412,17 +470,17 @@ onBeforeUnmount(() => listing?.abort())
 .receipt { margin-bottom: 14px; flex-wrap: wrap; overflow-wrap: anywhere; }
 .choose { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; min-height: 36px; color: var(--amber); }
 .choose input { accent-color: var(--cyan); margin: 0; width: 16px; height: 16px; }
-@container (width < 920px) {
-  .wager-head, .wager-row { grid-template-columns: minmax(140px, 1.2fr) minmax(160px, 1.4fr) minmax(96px, .7fr) minmax(96px, .7fr) 68px 88px 56px; gap: 12px; }
-}
-@container (width < 830px) {
+@container (width < 900px) {
   .wager-head { display: none; }
   .wager-row { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; align-items: start; padding: 14px 14px 16px; }
   .cell.match, .cell.trade { grid-column: 1 / -1; }
   .cell-label { display: block; margin-bottom: 5px; font-size: 11px; letter-spacing: .08em; color: var(--text-3); }
   .cell.numbers { justify-items: start; text-align: left; }
+  .cell.stats { justify-items: start; text-align: left; }
+  .cell.stats .stats-fix { justify-self: start; }
   .cell.act { align-self: end; }
   .wager-day { padding: 14px; }
+  .wager-summary { padding: 14px; }
 }
 @media (max-width: 700px) {
   .page-actions { width: 100%; }

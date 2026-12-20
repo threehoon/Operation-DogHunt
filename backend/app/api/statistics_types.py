@@ -8,7 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.wagers import GameDate, Status
 
-Metric = Literal["net", "risk", "roi", "hit_rate", "records", "pending", "unchecked"]
+Metric = Literal["net", "confirmed_net", "risk", "roi", "hit_rate", "records", "pending", "unchecked"]
+DateSource = Literal["settlement", "commence", "game"]
 Market = Literal["spread", "total", "other"]
 
 
@@ -47,6 +48,9 @@ class Scope(BaseModel):
 
 class Summary(BaseModel):
     count: int
+    fallback_count: int
+    confirmed_net_count: int
+    confirmed_net: str | None
     net_count: int
     net: str | None
     risk: str | None
@@ -130,6 +134,8 @@ class Sample(BaseModel):
     selection: str | None
     status: Status
     confirmed: bool
+    stat_date: date | None
+    date_source: DateSource | None
     actual_settled_at: datetime | None
     currency: str | None
     net: str | None

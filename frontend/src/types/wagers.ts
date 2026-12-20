@@ -70,6 +70,12 @@ export interface WagerGamePage {
   board: WagerBoard
 }
 
+export interface WagerStatistics {
+  counted: boolean
+  net_counted: boolean
+  reasons: string[]
+}
+
 export interface BetRecord extends Required<WagerFields> {
   id: string
   revision: number
@@ -80,6 +86,7 @@ export interface BetRecord extends Required<WagerFields> {
   settled_at: string | null
   reconciliation: CashEvent | null
   reconciliation_state: keyof typeof reconciliationLabel
+  statistics: WagerStatistics
   history?: CashEvent[]
 }
 

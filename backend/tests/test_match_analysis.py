@@ -115,6 +115,17 @@ class RestTests(unittest.TestCase):
         self.assertIsNone(factors.rest({"status": "unavailable"}, {}, missing))
         self.assertEqual(missing, ["赛程与体能（让分）"])
 
+    def test_season_fallback_rest_is_conditional_reference(self):
+        row = factors.rest({
+            "status": "available", "source": "season", "listed_in_schedule": None,
+            "home": {"team": HOME, "rest_days": 0, "back_to_back": True},
+            "away": {"team": AWAY, "rest_days": 2, "back_to_back": False},
+        }, {}, [])
+        self.assertEqual((row.points_to, row.is_reason, row.rank), (AWAY, False, None))
+        self.assertIn("整季比分", row.source)
+        self.assertIn("赛程快照未覆盖本场", row.note)
+        self.assertIn("只作参照", row.note)
+
 
 class InjuryTests(unittest.TestCase):
     def injury(self, home_players, away_players, stale=False, listed=True):
@@ -132,7 +143,8 @@ class InjuryTests(unittest.TestCase):
     def test_out_already_in_form_is_no_reason(self):
         row = self.injury([], [self.out("B", False)])
         self.assertEqual((row.points_to, row.is_reason), (None, False))
-        self.assertIn("已在战绩里", row.note)
+        self.assertIn("上一场前已列缺阵", row.note)
+        self.assertIn("实际出场和历史影响未核实", row.note)
 
     def test_unknown_newness_is_no_reason(self):
         row = self.injury([self.out("C", None)], [])
@@ -287,6 +299,7 @@ class SnapshotCardTests(unittest.TestCase):
         self.assertEqual(card["total"]["status"], "pass")
         self.assertFalse(any(f["is_reason"] for f in card["factors"]))
         self.assertTrue(card["missing"])
+        self.assertIsInstance(card["disclosures"], list)
 
     def test_whole_board_has_a_card_per_event_and_no_price_rows(self):
         analysis = self.payload(selected=False)["analysis"]
@@ -325,6 +338,40 @@ class SnapshotCardTests(unittest.TestCase):
         selected = {}
         self.payload(stats=selected)  # 换成选场（带平台）是另一张卡
         self.assertEqual(selected["cache_misses"], 1)
+
+
+class DisclosuresTests(unittest.TestCase):
+    def call(self, rest=None, injuries=None, injury=None, extras=None, now=None, tip=None):
+        from datetime import timezone
+        from types import SimpleNamespace
+        from app.services.match_analysis import _disclosures
+        event = SimpleNamespace(home_team=HOME, away_team=AWAY)
+        card = SimpleNamespace(spread=SimpleNamespace(confidence_reason=""), total=SimpleNamespace(confidence_reason=""))
+        now = now or datetime(2026, 11, 11, 12, tzinfo=timezone.utc)
+        tip = tip or datetime(2026, 11, 12, 0, tzinfo=timezone.utc)
+        return _disclosures(event, card, [], rest, injuries, injury, now, tip, extras)
+
+    def test_failed_extras_are_disclosed_with_labels(self):
+        items = self.call(extras={"steps": {"schedule": {"status": "failed"}, "injuries": {"status": "done"}}})
+        self.assertTrue(any("后台资料刷新失败" in item and "赛程（schedule）未更新" in item for item in items))
+        self.assertFalse(any("后台资料刷新失败" in item and "伤病（injuries）" in item for item in items))
+
+    def test_season_rest_and_missing_injuries_are_disclosed(self):
+        rest = {"status": "available", "source": "season", "listed_in_schedule": None,
+                "home": {"team": HOME}, "away": {"team": AWAY}}
+        items = self.call(rest=rest)
+        self.assertTrue(any("整季比分" in item and "有条件的数据" in item for item in items))
+        self.assertTrue(any("伤病名单缺失或已过期" in item for item in items))
+
+    def test_new_out_and_unknown_out_are_named(self):
+        injuries = {"status": "available"}
+        injury = {
+            "home": {"listed": True, "players": [{"player": "Nikola Jokic", "status": "Out", "new_since_last_game": True}]},
+            "away": {"listed": True, "players": [{"player": "LeBron James", "status": "Out", "new_since_last_game": None}]},
+        }
+        items = self.call(rest=None, injuries=injuries, injury=injury)
+        self.assertTrue(any("Nikola Jokic" in item and "新增缺阵" in item for item in items))
+        self.assertTrue(any("LeBron James" in item and "无法确认是否新近" in item for item in items))
 
 
 if __name__ == "__main__":

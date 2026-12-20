@@ -83,6 +83,7 @@ let statusSeq = 0
 let reportAbort: AbortController | null = null
 let statusAbort: AbortController | null = null
 let refreshAbort: AbortController | null = null
+let poll: number | undefined
 
 const historyDays = ref<PredictionHistoryDays | null>(null)
 const historyDaysLoading = ref(false)
@@ -270,24 +271,24 @@ const tickSummary = computed(() => {
   }
 })
 
-const budgetHeadline = computed(() => {
+const callsHeadline = computed(() => {
   const model = status.value?.model
-  if (!model) return statusLoading.value ? '正在读取 AI 预算…' : 'AI 预算状态暂不可用'
+  if (!model) return statusLoading.value ? '正在读取 赛前 AI 复核…' : '赛前 AI 复核状态暂不可用'
   if (!model.enabled) return 'AI 复核已停用'
-  return `剩余 ${model.remaining_calls} 次 · ${model.currency} ${model.remaining_cost}`
+  return `剩余 ${model.remaining_calls} 次`
 })
 
-const budgetDetail = computed(() => {
+const callsDetail = computed(() => {
   const model = status.value?.model
   if (!model) return ''
-  return `已用 ${model.used_calls} / ${model.max_calls} 次 · 预估 ${model.currency} ${model.used_cost} / ${model.max_cost}`
+  return `已用 ${model.used_calls} / ${model.max_calls} 次 · 美东零点重置`
 })
 
-const budgetNote = computed(() => {
+const callsNote = computed(() => {
   const model = status.value?.model
   if (!model) return ''
   if (model.blocked_message) return model.blocked_message
-  if (model.limit_reached) return '当前预测日的调用次数或预估费用已达上限，后续场次仅显示规则结论。'
+  if (model.limit_reached) return '今天的复核次数已用完，后续场次仅显示规则结论。'
   return ''
 })
 
@@ -308,9 +309,15 @@ const lastRefreshWarn = computed(() => status.value?.last_refresh?.status === 'f
 onMounted(() => {
   void loadReport()
   void loadStatus()
+  poll = window.setInterval(() => {
+    if (view.value !== 'current' || document.hidden) return
+    if (!loading.value) void loadReport()
+    if (!statusLoading.value) void loadStatus()
+  }, 25_000)
 })
 
 onBeforeUnmount(() => {
+  window.clearInterval(poll)
   reportSeq += 1
   statusSeq += 1
   historyDaysSeq += 1
@@ -370,13 +377,13 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="status-block">
-          <span class="status-kicker">AI 预算</span>
+          <span class="status-kicker">赛前 AI 复核</span>
           <p class="status-main">
-            <span>{{ budgetHeadline }}</span>
-            <span v-if="status?.model.limit_reached" class="tag tag--warn">当前额度已满</span>
+            <span>{{ callsHeadline }}</span>
+            <span v-if="status?.model.limit_reached" class="tag tag--warn">次数已用完</span>
           </p>
-          <p v-if="budgetDetail" class="status-sub">{{ budgetDetail }}</p>
-          <p v-if="budgetNote" class="status-sub status-sub--warn">{{ budgetNote }}</p>
+          <p v-if="callsDetail" class="status-sub">{{ callsDetail }}</p>
+          <p v-if="callsNote" class="status-sub status-sub--warn">{{ callsNote }}</p>
         </div>
 
         <div class="refresh-block">
@@ -395,7 +402,7 @@ onBeforeUnmount(() => {
             {{ refreshing ? '更新中…' : '立即更新' }}
           </button>
           <p id="refresh-cost-note" class="refresh-note">
-            「立即更新」会重新取盘口并消耗额度；窗口内可能调用已授权模型，计入每日预算上限。
+            「立即更新」会重新取盘口并消耗额度；窗口内可能调用已授权模型，计入当天复核次数。
           </p>
         </div>
       </div>
@@ -469,7 +476,11 @@ onBeforeUnmount(() => {
         </EmptyState>
 
         <div v-else class="game-list">
-          <PredictionGameCard v-for="game in report.games" :key="String(game.source_id)" :game="game" />
+          <PredictionGameCard
+            v-for="game in report.games" :key="`${report.day}:${game.source_id}:${game.commence_time}`"
+            :game="game" :active-day="report.day" :now="report.now"
+            @previewed="(preview) => { game.preview = preview; void loadReport() }"
+          />
         </div>
 
         <p class="report-foot">

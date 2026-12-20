@@ -6,6 +6,8 @@ const props = defineProps<{
   /** 已经等待的毫秒数。 */
   elapsedMs: number
   timeoutSeconds: number
+  /** 开启两段式分析时，先后台推演再生成回答。 */
+  analystPass?: boolean
 }>()
 
 const seconds = computed(() => Math.max(0, Math.floor(props.elapsedMs / 1000)))
@@ -17,7 +19,7 @@ const progress = computed(() => Math.min(1, props.elapsedMs / (props.timeoutSeco
   <article class="waiting" role="status" aria-live="off">
     <span class="waiting-elapsed" aria-hidden="true">{{ clock }}</span>
     <div class="waiting-text">
-      <p class="waiting-title">已发送，正在等待模型的完整回答</p>
+      <p class="waiting-title">{{ analystPass ? '已发送，正在后台推演比赛并生成回答' : '已发送，正在等待模型的完整回答' }}</p>
       <p class="waiting-note">最长等待 {{ timeoutSeconds }} 秒 · 本次请求不会自动重试</p>
       <div class="waiting-bar" aria-hidden="true"><i :style="{ transform: `scaleX(${progress})` }"></i></div>
     </div>

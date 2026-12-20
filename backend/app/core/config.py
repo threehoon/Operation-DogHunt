@@ -1,4 +1,3 @@
-from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -78,6 +77,7 @@ class Settings(BaseSettings):
     # 默认关聊天记忆读取与自动抽取；定期整理已有记忆由独立开关控制。
     memory_mode: Literal["off", "shadow", "on"] = "off"
     memory_write: bool = False
+    memory_explicit_preferences: bool = False
     memory_parent_recall: Literal["off", "boost", "filter"] = "off"
     memory_recall_top_k: int = Field(default=8, ge=1, le=100)
     memory_min_score: float = Field(default=0.35, ge=-1, le=1)
@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     memory_maintenance_hours: int = Field(default=24, ge=1, le=8760)
     # Agent 模式：先让模型调只读工具取数据，再带着工具结果作答。默认关闭，关闭时聊天仍是单次调用。
     chat_agent_mode: bool = False
+    # 两段式分析：有分析卡时先让模型在后台产出内部推演备忘录，再据此写给用户看的回答。
+    # 默认开启；Agent 模式自身会多轮推理，开启时不叠加这一段。
+    chat_analyst_pass: bool = True
     # 独立于聊天诊断日志和记忆。完成正式档案迁移后才可按需开启。
     forecast_archive: bool = False
     # 实验室审核簿与正式引用名单分别指定。默认均不接入。
@@ -97,17 +100,17 @@ class Settings(BaseSettings):
     research_publications: Path | None = None
     research_inputs: Path | None = None
     research_releases: Path | None = None
-    # 每日自动预测：后台只处理当前美东比赛日。默认关闭；模型调用还需授权说明与正数单价。
+    # 仅刷新赛季比分和球员终场统计，独立于预测和赛后学习。
+    player_daily_auto: bool = False
+    # 每日自动预测：后台只处理当前美东比赛日。默认关闭；模型调用还需授权说明，按美东自然日限次。
     forecast_learning: bool = False
     forecast_learning_fetch: bool = False
     forecast_learning_stats: bool = False
     forecast_learning_ai: bool = False
     forecast_learning_approval_ref: str = ""
-    forecast_learning_max_cost: Decimal = Field(default=Decimal("0"), ge=0, le=100000)
     forecast_learning_interval_seconds: int = Field(default=900, ge=300, le=86400)
     forecast_daily_auto: bool = False
     forecast_daily_max_calls: int = Field(default=20, ge=1, le=10000)
-    forecast_daily_max_cost: Decimal = Field(default=Decimal("10"), gt=0, le=Decimal("100000"))
     forecast_daily_currency: str = Field(default="CNY", pattern=r"^[A-Z]{3}$")
     forecast_daily_approval_ref: str = Field(default="", max_length=160)
     forecast_daily_interval_seconds: float = Field(default=25, ge=5, le=300)
@@ -131,10 +134,18 @@ class Settings(BaseSettings):
     # 受限联网：只查四类时效事实（伤病、首发轮换、交易签约、赛程变动），结果带来源等级。
     # 提供方或 Key 留空时不发任何请求，工具直接回「未配置」，不会偷偷改成用模型自己的印象作答。
     web_search_provider: Literal["", "tavily", "brave"] = ""
+    injury_fallback: bool = True
     web_search_api_key: SecretStr = SecretStr("")
     web_search_timeout_seconds: float = Field(default=12, gt=0, le=60)
     # 一次回答最多联网 3 次：查多了既慢又容易把网页说法当依据。
     chat_agent_max_web_calls: int = Field(default=3, ge=1, le=10)
+    # 后台推演阶段的自主联网：模型判断资料不够或时效信息会改变判断时自行检索，过程和来源不展示给用户。
+    # 次数是硬上限；轮次是允许发起检索的决策轮数，之后强制产出备忘录。
+    chat_analyst_max_web_calls: int = Field(default=4, ge=1, le=10)
+    chat_analyst_max_web_rounds: int = Field(default=2, ge=1, le=4)
+    # 后台推演总时限（含联网与多轮决策）。实际取 min(本值, model_timeout_seconds)，
+    # 保证推演加最终回答不超过网页按两倍单次超时计算的等待上限。
+    chat_analyst_timeout_seconds: float = Field(default=120, gt=0, le=600)
 
     @property
     def database_url(self) -> SecretStr:

@@ -36,6 +36,9 @@ function record(value: unknown): value is BetRecord {
     && (value.placed_at === null || instant(value.placed_at))
     && text(value.reconciliation_state) && Object.hasOwn(reconciliationLabel, value.reconciliation_state)
     && (value.reconciliation === null || cashEvent(value.reconciliation))
+    && object(value.statistics) && typeof value.statistics.counted === 'boolean'
+    && typeof value.statistics.net_counted === 'boolean'
+    && Array.isArray(value.statistics.reasons) && value.statistics.reasons.every(reason => typeof reason === 'string')
     && (value.history === undefined || (Array.isArray(value.history) && value.history.every(cashEvent)))
     && instant(value.created_at) && instant(value.updated_at) && (value.settled_at === null || instant(value.settled_at))
 }

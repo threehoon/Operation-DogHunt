@@ -28,6 +28,7 @@ export interface Study {
   validation: Record<string, Comparison>; holdout: Comparison | null; games: ResearchGame[]
 }
 export interface Tracking {
+  excluded_days?: string[]
   task: 'P0-08'; date_et: string; offsets_minutes: number[]; scope: 'single_day'; credit_limit: number
   can_start: false; stop_conditions: string[]; reason: string | null
   elapsed_ms: null; actual_cost: null; book: string
@@ -84,7 +85,8 @@ function study(v: unknown): v is Study {
 function tracking(v: unknown) {
   if (!record(v) || v.task !== 'P0-08' || v.scope !== 'single_day' || v.can_start !== false) return false
   const a = v.audit
-  return date(v.date_et) && text(v.book) && Array.isArray(v.offsets_minutes) && v.offsets_minutes.every(count) && count(v.credit_limit)
+  return (v.excluded_days === undefined || (Array.isArray(v.excluded_days) && v.excluded_days.every(date)))
+    && date(v.date_et) && text(v.book) && Array.isArray(v.offsets_minutes) && v.offsets_minutes.every(count) && count(v.credit_limit)
     && v.elapsed_ms === null && v.actual_cost === null && Array.isArray(v.stop_conditions) && v.stop_conditions.every(text)
     && (v.reason === null || text(v.reason)) && (a === null || (record(a) && digest(a.batch_id) && typeof a.final === 'boolean'
       && [a.attempts, a.reserved_credits, a.expected, a.locked, a.pending, a.missed, a.missing, a.unregistered, a.awaiting_settlement, a.scored].every(count)

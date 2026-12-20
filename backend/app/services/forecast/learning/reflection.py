@@ -8,7 +8,6 @@ from sqlalchemy import select
 
 from app.models.learning import Calibration, LearningCase, LearningDay
 from app.services.forecast import archive, daily_invoke, protocol
-from app.services.forecast.daily_invoke import ModelNotConfigured
 from app.services.wagers import transaction
 
 PROMPT = """根据赛前依据、实际全场结果（含加时）和近期记录，用中文写一份简明赛后学习报告。
@@ -44,8 +43,7 @@ def context(session, report):
 
 
 def reflect(day, settings):
-    if not (settings.forecast_learning_ai and settings.forecast_learning_approval_ref.strip()
-            and settings.forecast_learning_max_cost > 0):
+    if not (settings.forecast_learning_ai and settings.forecast_learning_approval_ref.strip()):
         return
     with transaction() as session:
         archive._lock_archive(session)
@@ -62,20 +60,9 @@ def reflect(day, settings):
         # ChatMessage has a per-message length limit; this still sends only one request.
         messages = [daily_invoke.ChatMessage(role='user', content=facts[i:i+11000])
                     for i in range(0,len(facts),11000)]
-        try:
-            ceiling = daily_invoke._ceiling(PROMPT, ' '*512, facts, current)
-            cost_state = 'estimated'
-        except ModelNotConfigured:
-            # The relay can return usage without exposing a provider price.
-            # Keep the configured hard budget as the reservation and disclose
-            # that the actual currency amount needs provider-side reconciliation.
-            ceiling = settings.forecast_learning_max_cost
-            cost_state = 'unknown_provider_price'
-        if ceiling > settings.forecast_learning_max_cost:
-            return
         digest = row.digest
         row.ai = dict(state='reserved', charged=charged, digest=digest, model=current.model_name,
-                      reserved=str(ceiling), cost_state=cost_state,
+                      limit_mode='calls', cost=None, cost_state='not_tracked',
                       at=datetime.now(UTC).isoformat())
     try:
         answer = asyncio.run(asyncio.wait_for(daily_invoke.request_model(current, messages, PROMPT),
@@ -83,10 +70,7 @@ def reflect(day, settings):
         if not answer.reply.strip():
             raise ValueError('empty reflection')
         usage = getattr(answer, 'usage', None)
-        cost = daily_invoke.charge(current, usage) if cost_state == 'estimated' else None
-        result = dict(state='done', text=archive._public(answer.reply),
-                      cost=str(cost) if cost is not None else None,
-                      cost_state='reported' if cost is not None else cost_state)
+        result = dict(state='done', text=archive._public(answer.reply))
         if usage is not None:
             result['usage'] = dict(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
     except Exception as exc:

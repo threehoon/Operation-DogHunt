@@ -1,11 +1,50 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import type { PredictionGame } from '@/api/predictions'
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { RouterLink } from 'vue-router'
+import { analyzePregame, type PredictionGame, type PregamePreview } from '@/api/predictions'
 import { dateTime, team } from '@/components/odds/format'
+import { oddsSelection } from '@/stores/oddsSelection'
 import GameReview from './GameReview.vue'
 import MarketDecision from './MarketDecision.vue'
+import PregameComparison from './PregameComparison.vue'
 
-const props = defineProps<{ game: PredictionGame }>()
+const props = defineProps<{ game: PredictionGame; activeDay?: string | null; now?: string }>()
+const emit = defineEmits<{ previewed: [preview: PregamePreview] }>()
+const error = ref('')
+const busy = ref(false)
+let request: AbortController | null = null
+
+const canAnalyze = computed(() => props.activeDay && typeof props.game.source_id === 'number'
+  && props.game.commence_time && Date.parse(props.game.commence_time) > Date.parse(props.now ?? ''))
+const preview = computed(() => props.game.preview)
+const details = computed(() => [...new Set([
+  ...(preview.value?.evidence ?? []), ...(preview.value?.disclosures ?? []), ...(preview.value?.missing ?? []),
+])])
+
+async function analyze(): Promise<void> {
+  const { source_id: id } = props.game
+  if (busy.value || !props.activeDay || !canAnalyze.value || typeof id !== 'number') return
+  const controller = new AbortController()
+  request = controller
+  busy.value = true
+  error.value = ''
+  try {
+    const result = await analyzePregame(id, props.activeDay, controller.signal)
+    if (!controller.signal.aborted) emit('previewed', result)
+  } catch (cause) {
+    if (!controller.signal.aborted) error.value = cause instanceof Error ? cause.message : '赛前分析暂时不可用。'
+  } finally {
+    request = null
+    busy.value = false
+  }
+}
+
+function selectForChat(): void {
+  if (!preview.value?.selection) return
+  oddsSelection.value = { ...preview.value.selection, label: `${away.value[0]} vs ${home.value[0]} · ${kickoffLabel()}` }
+}
+
+onBeforeUnmount(() => request?.abort())
 
 const home = computed(() => team(props.game.home))
 const away = computed(() => team(props.game.away))
@@ -86,18 +125,43 @@ function kickoffLabel(): string {
       </div>
     </dl>
 
+    <section v-if="canAnalyze || preview || busy || error" class="pregame-panel" aria-label="前期分析">
+      <div class="block-head">
+        <h2 class="block-title">前期分析</h2>
+        <div class="pregame-actions">
+          <RouterLink v-if="canAnalyze && preview?.selection" to="/" class="btn" @click="selectForChat">去聊天继续分析</RouterLink>
+          <button v-if="canAnalyze || busy" type="button" class="btn btn--primary" :disabled="busy" @click="analyze">
+            {{ busy ? '分析中…' : preview ? '重新分析' : '现在分析' }}
+          </button>
+        </div>
+      </div>
+      <p v-if="error" class="game-notice game-notice--bad" role="alert">{{ error }}</p>
+      <template v-if="preview">
+        <p class="block-empty">
+          分析于 {{ dateTime(preview.at) }}<template v-if="preview.odds_at"> · 盘口快照 {{ dateTime(preview.odds_at) }}</template>
+        </p>
+        <PregameComparison :judgment="preview" />
+        <details v-if="details.length" class="ai-details">
+          <summary>查看依据与待确认资料</summary>
+          <ul class="pregame-evidence"><li v-for="item in details" :key="item">{{ item }}</li></ul>
+        </details>
+      </template>
+      <p v-else class="block-empty">用当前已保存的资料先做一轮分析。前期判断会保留给赛前自动复核参考。</p>
+    </section>
+
     <p v-if="notice" class="game-notice" :class="{ 'game-notice--bad': game.status === 'failed' }">{{ notice }}</p>
 
     <section class="rules-block" aria-label="规则引擎结论">
       <div class="block-head">
-        <h2 class="block-title">规则结论</h2>
-        <span class="block-note">按赛前冻结快照计算</span>
+        <h2 class="block-title">赛前自动分析</h2>
+        <span class="block-note">{{ game.analyze_at ? `开赛前约 1 小时 · ${dateTime(game.analyze_at)} 截止` : '等待开赛时间' }}</span>
       </div>
       <div v-if="hasMarkets" class="market-grid">
         <MarketDecision title="让球" :market="game.rules.markets.spread" />
         <MarketDecision title="大小分" :market="game.rules.markets.total" />
       </div>
       <p v-else class="block-empty">规则引擎尚未给出让球和大小分结论。</p>
+      <PregameComparison v-if="game.comparison" :judgment="game.comparison.current" :comparison="game.comparison" />
     </section>
 
     <section class="ai-panel" :class="aiTone" aria-label="AI 复核分析">
@@ -144,6 +208,23 @@ function kickoffLabel(): string {
   gap: 15px;
   padding: 18px 20px 20px;
   min-width: 0;
+}
+.pregame-panel {
+  display: grid;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.pregame-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pregame-evidence {
+  margin: 0;
+  padding: 8px 8px 8px 26px;
+  color: var(--text-2);
 }
 .game-head {
   display: flex;

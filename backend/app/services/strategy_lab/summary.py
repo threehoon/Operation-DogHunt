@@ -2,9 +2,9 @@
 from pathlib import Path
 
 from . import batch, research
-from .diagnostics import CONTROL_ID
+from .diagnostics import CONTROL_ID, CONTROL_RELATIVE
 
-CONTROL = batch.PROJECT_ROOT / 'data/strategy_lab/v2-control-20261213-r2.json'
+CONTROL = batch.PROJECT_ROOT / CONTROL_RELATIVE
 
 
 def _comparison(report):

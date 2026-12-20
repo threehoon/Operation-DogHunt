@@ -25,7 +25,12 @@ const verdicts:Record<string,string> = {win:'命中',loss:'未中',push:'走盘'
         <p v-if="review.baseline">赛前场均回合（主 / 客）{{ review.baseline.pace.map(points).join(' / ') }} · 有效命中率（%）{{ review.baseline.efg.map(points).join(' / ') }}</p>
         <p v-if="review.extra.stats">估计 {{ review.extra.stats.possessions }} 回合 · 有效命中率（主 / 客）{{ review.extra.stats.efg.join('% / ') }}%</p>
         <p v-else>回合数与投篮效率未知。</p>
-        <p v-for="(label,side) in sides" :key="side">{{ label }}出场分钟 · {{ review.extra[side]?.map(p => p.player+' '+p.minutes).join('、') || '未知' }}</p>
+        <template v-if="review.extra.stats?.offense">
+          <p>全场每百回合（主 / 客） · 得分 {{ review.extra.stats.offense.map(points).join(' / ') }} · 失分 {{ review.extra.stats.defense?.map(points).join(' / ') }}</p>
+          <p>失误率 {{ review.extra.stats.turnover_pct?.map(points).join(' / ') }}% · 前场篮板率 {{ review.extra.stats.offensive_rebound_pct?.map(points).join(' / ') }}% · 对手三分命中率 {{ review.extra.stats.opponent_three_pct?.map(points).join(' / ') }}%</p>
+          <p v-if="review.overtime">全场统计含加时。缺少分节数据，无法单独计算常规时间效率。</p>
+        </template>
+        <p v-for="(label,side) in sides"  :key="side">{{ label }}出场分钟 · {{ review.extra[side]?.map(p => p.player+' '+p.minutes).join('、') || '未知' }}</p>
         <p>CBS Sports 单一来源只确认有出场记录的球员。未列出不代表缺阵。</p>
         <p class="reflection">{{ review.reflection || '暂无有效 AI 总结。' }}</p>
       </details>

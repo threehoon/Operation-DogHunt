@@ -44,7 +44,7 @@ class EvolutionTests(unittest.TestCase):
         self.manifest.write_text(json.dumps(dict(days=list(map(str, days)))))
         self.settings.research_inputs = self.manifest
 
-    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires local frozen r2')
+    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires local frozen r3')
     def test_control_is_only_diagnostic_and_hash_is_reproducible(self):
         body = self.get()
         self.assertFalse(body.pop('review')['available'])
@@ -54,9 +54,9 @@ class EvolutionTests(unittest.TestCase):
         self.assertEqual(body['control_batch'], summary.CONTROL_ID)
         self.assertEqual(body['batches'], {})
         self.assertEqual([s['games'] for s in body['phases'].values()], [0, 0, 0])
-        for item, task, expected in zip(body['markets'], ['P1-06', 'P2-01'], [16.78, 12.54], strict=True):
+        for item, task, expected in zip(body['markets'], ['P1-06', 'P2-01'], [17.71, 12.5], strict=True):
             self.assertEqual((item['task'], item['retain'], item['status']), (task, 'V2', 'insufficient_evidence'))
-            self.assertEqual(item['diagnostic']['shared'], 21)
+            self.assertEqual(item['diagnostic']['shared'], 22)
             self.assertEqual(round(item['diagnostic']['metrics']['candidate']['mae'], 2), expected)
             self.assertIsNone(item['holdout'])
             self.assertIsNone(item['validation']['A']['metrics']['candidate']['mae'])
@@ -91,6 +91,23 @@ class EvolutionTests(unittest.TestCase):
             self.assertEqual(body['phases']['train']['games'], 1)
             self.allow(day, day)
             self.get(503)
+
+    def test_mismatched_lock_excludes_only_that_day(self):
+        self.fixture_control()
+        bad, good = self.root / 'bad', self.root / 'good'
+        bad.mkdir()
+        good.mkdir()
+        self.allow(bad, good)
+        day = '2026-12-15'
+        record = dict(date_et=day, batch_id='a'*64, final=True)
+        with (patch.object(publication, 'audit', side_effect=[
+                publication.ReplayMismatch('2026-12-14'), (record, {}, None)]),
+              patch.object(research, 'live_rows', return_value=[row(2, day)]) as replay):
+            body = self.get()
+        self.assertEqual(body['tracking']['excluded_days'], ['2026-12-14'])
+        self.assertIsNone(body['tracking']['audit'])
+        self.assertEqual(body['batches'], {day: record['batch_id']})
+        replay.assert_called_once_with(good, {})
 
     def test_manifest_rejects_file_overrides_bad_shapes_links_and_oversize(self):
         self.settings.research_inputs = self.manifest

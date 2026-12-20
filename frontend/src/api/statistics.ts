@@ -1,5 +1,5 @@
 import { traceHeader } from './client'
-import { marketLabels, type Drill, type Inclusion, type Overview, type SamplePage, type StatFilter } from '@/types/statistics'
+import { dateSources, marketLabels, type Drill, type Inclusion, type Overview, type SamplePage, type StatFilter } from '@/types/statistics'
 import { wagerStatuses } from '@/types/wagers'
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -11,8 +11,8 @@ const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) &
 const market = (v: unknown) => text(v) && Object.hasOwn(marketLabels, v)
 
 function summary(v: unknown) {
-  return object(v) && ['count', 'net_count', 'roi_count', 'missing_risk_count', 'wins', 'losses', 'pushes', 'voids'].every(k => count(v[k]))
-    && ['net', 'risk', 'roi_net', 'missing_risk_net'].every(k => amount(v[k]))
+  return object(v) && ['count', 'fallback_count', 'confirmed_net_count', 'net_count', 'roi_count', 'missing_risk_count', 'wins', 'losses', 'pushes', 'voids'].every(k => count(v[k]))
+    && ['confirmed_net', 'net', 'risk', 'roi_net', 'missing_risk_net'].every(k => amount(v[k]))
     && [v.hit_rate, v.roi].every(n => n === null || Number.isFinite(n))
 }
 function snapshot(v: unknown): v is Record<string, unknown> {
@@ -37,6 +37,8 @@ function sample(v: unknown) {
     && date(v.game_date) && text(v.home_team) && text(v.away_team) && market(v.market_type)
     && [v.market, v.selection, v.currency].every(s => s === null || text(s)) && wagerStatuses.some(s => s === v.status)
     && typeof v.confirmed === 'boolean' && (v.actual_settled_at === null || instant(v.actual_settled_at))
+    && (v.status === 'pending' ? v.stat_date === null && v.date_source === null
+      : date(v.stat_date) && text(v.date_source) && Object.hasOwn(dateSources, v.date_source))
     && [v.net, v.risk, v.numerator, v.denominator].every(amount) && typeof v.included === 'boolean'
     && Array.isArray(v.reasons) && v.reasons.every(text)
 }

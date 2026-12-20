@@ -21,6 +21,7 @@ from app.api.routes.references import router as references_router
 from app.api.routes.scoring import router as scoring_router
 from app.api.routes.statistics import router as statistics_router
 from app.api.routes.timeline import router as timeline_router
+from app.api.routes.analyst import router as analyst_router
 from app.api.routes.wagers import router as wagers_router
 from app.api.wager_boundary import WagerBoundary
 from app.core import applog
@@ -33,6 +34,7 @@ from app.services.memory.recall import recall_memory
 from app.tasks.forecast_daily import ForecastDailyJob
 from app.services.forecast.learning.job import LearningJob
 from app.tasks.memory_jobs import MemoryJobs
+from app.tasks.player_daily import PlayerDailyJob
 
 logger = logging.getLogger(__name__)
 STARTUP_DB_CHECK_SECONDS = 1
@@ -132,6 +134,7 @@ async def lifespan(application: FastAPI):
     application.state.memory_jobs = jobs
     daily = ForecastDailyJob(get_settings())
     learning = LearningJob(get_settings())
+    players = PlayerDailyJob(get_settings())
     application.state.forecast_daily_job = daily
     try:
         await _startup_database_check()
@@ -140,8 +143,10 @@ async def lifespan(application: FastAPI):
         jobs.start()
         daily.start()
         learning.start()
+        players.start()
         yield
     finally:
+        await players.close()
         await learning.close()
         await daily.close()
         application.state.forecast_daily_job = None
@@ -179,6 +184,7 @@ def create_app() -> FastAPI:
     application.include_router(notes_router)
     application.include_router(candidates_router)
     application.include_router(evolution_router)
+    application.include_router(analyst_router)
     return application
 
 

@@ -27,6 +27,7 @@ def settings(**overrides):
         "model_api_key": "test-secret",
         "model_name": "test-model",
         "memory_mode": "off",
+        "chat_analyst_pass": False,
         **overrides,
     })
 

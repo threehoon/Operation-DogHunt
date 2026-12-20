@@ -13,7 +13,7 @@ import type { OddsEvent } from '@/types/odds'
 const emit = defineEmits<{ prompt: [text: string]; picked: []; sample: [] }>()
 
 const PROMPTS = [
-  { tag: '列比赛', text: '按北京时间列出已保存的比赛，以及每场的让分和大小分。' },
+  { tag: '列比赛', text: '列出比赛' },
   { tag: '比平台', text: '已保存的比赛里，哪几场各平台开出的让分差别最大？' },
   { tag: '查资料', text: '明天的比赛里，哪些还缺分析需要的资料？缺的是什么？' },
 ]

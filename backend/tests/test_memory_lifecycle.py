@@ -123,6 +123,27 @@ class MemoryLifecycleTests(MemoryTestCase):
         self.assertEqual((result.expired, result.failed), (1, 1))
         self.assertEqual(self.client.get(self.path).json()["status"], "expired")
 
+    def test_explicit_preference_without_model_or_implicit_writes(self):
+        async def scenario():
+            settings = self.settings.model_copy(update={"memory_mode": "on", "memory_explicit_preferences": True,
+                                                        "memory_write": False, "memory_maintenance_enabled": False})
+            jobs = MemoryJobs(settings)
+            with patch("app.tasks.memory_jobs.extract_turn", new_callable=AsyncMock) as extract:
+                jobs.start()
+                try:
+                    for i, question in enumerate(["我喜欢短回答", "记住我的偏好：先写结论\n\n本次选场：甲队",
+                                                  "记住我的偏好：先写结论", "记住我的偏好：这条\n还有第二行"]):
+                        jobs.schedule(MemoryTurn(f"{i+1:012d}", question, "回答不会进入偏好"), ())
+                    await asyncio.wait_for(jobs.pending.join(), timeout=3)
+                    extract.assert_not_awaited()
+                finally:
+                    await jobs.close()
+            with session_scope() as session:
+                outcomes = dict(session.execute(select(MemoryExtraction.trace_id, MemoryExtraction.outcome)).all())
+                self.assertEqual(outcomes, {"000000000002": "created", "000000000003": "none"})
+
+        asyncio.run(scenario())
+
     def test_queue_does_not_hold_chat_lock(self):
         async def scenario():
             entered, release = asyncio.Event(), asyncio.Event()

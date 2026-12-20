@@ -9,8 +9,9 @@ const BOM = String.fromCharCode(0xfeff)
 const LINE_BREAK = String.fromCharCode(13, 10)
 
 function cell(value: string | number | null): string {
-  const text = value === null ? '' : String(value)
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+  const raw = value == null ? '' : String(value)
+  const text = typeof value === 'string' && /^\s*[=+@-]/.test(raw) && !/^[+-]?\d+(?:\.\d+)?$/.test(raw) ? "'" + raw : raw
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 
 export function recordsToCsv(records: PredictionRecord[], demo: boolean): string {
@@ -52,4 +53,33 @@ export function downloadCsv(filename: string, content: string): void {
   link.click()
   link.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export function evaluationCsv(report: import('@/api/evaluation').Evaluation): string {
+  const header = ['比赛日（美东）','客队','主队','来源','档位','引擎','玩法','状态','判断','方向','盘口','平台','十进制赔率','把握','有效','原因','客分','主分','评分','模拟净收益（单位）','锁定时间','比赛编号','比赛版本','档位编号','预测编号','分析编号','比分版本','协议','版本','快照摘要','统计截至',
+    '采样分子','采样分母','方向分子','方向分母','推荐分子','推荐分母',
+    '预测主分','预测客分','预测主队净胜','预测总分','同场预测','市场共识',
+    '主分误差','客分误差','净胜误差','总分误差','同场预测误差','市场误差','胜负正确']
+  const metrics = ['home', 'away', 'margin', 'total', 'paired', 'market'] as const
+  const rows = report.groups.flatMap(g => g.samples.map(s => [
+    s.game_date,s.away_team,s.home_team,g.source,g.phase,g.engine,g.market,s.state,s.decision,s.side,s.line,s.book,
+    s.decimal_price ?? null,s.confidence,s.eligible ? '是' : '否',s.reason,s.away_score,s.home_score,s.verdict,
+    s.simulated_units ?? null,s.locked_at,s.game_id,s.game_revision,s.slot_id,s.prediction_id,s.run_id,s.result_revision,
+    g.protocol,g.version,s.snapshot_hash,report.as_of,
+    ...[s.coverage.sampling, s.coverage.direction, s.coverage.recommendation].flatMap(c => [+c.numerator, +c.denominator]),
+    ...metrics.map(k => s.forecast.estimates?.[k] ?? null), ...metrics.map(k => s.forecast.errors?.[k] ?? null),
+    s.forecast.winner_correct == null ? null : +s.forecast.winner_correct,
+  ].map(cell).join(',')))
+  return BOM + [header.join(','), ...rows].join(LINE_BREAK)
+}
+
+export function wagersCsv(records: import('@/types/wagers').BetRecord[]): string {
+  const header = ['注单编号','版本','比赛日（美东）','客队','主队','玩法','选择','盘口','赔率','赔率格式','金额','金额口径','币种','下注时间','结果','核对状态','已核对实际净额','实际结算时间','计入战绩','净额入账','统计说明','关联预测']
+  const rows = records.map(w => [
+    w.id,w.revision,w.game.game_date,w.game.away_team,w.game.home_team,w.market,w.selection,w.line,w.odds,w.odds_format,
+    w.stake,w.amount_basis,w.currency,w.placed_at,w.status,w.reconciliation_state,w.reconciliation?.actual_net ?? null,
+    w.reconciliation?.actual_settled_at ?? null,w.statistics.counted ? '是' : '否',w.statistics.net_counted ? '是' : '否',
+    w.statistics.reasons.join('、'),w.prediction_id,
+  ].map(cell).join(','))
+  return BOM + [header.join(','), ...rows].join(LINE_BREAK)
 }

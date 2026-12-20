@@ -4,7 +4,7 @@ let bookmark: { path: string; top: number; drill: Drill | null; sample?: SampleL
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { getOverview } from '@/api/statistics'
 import type { Drill, Market, Metric, Overview, StatFilter } from '@/types/statistics'
@@ -45,21 +45,29 @@ onBeforeRouteLeave((to, from) => {
   const target = document.activeElement?.closest('a')?.getAttribute('href') ?? undefined
   bookmark = { path: from.fullPath, top: window.scrollY, drill: drill.value, sample: selected, target }
 })
-onBeforeUnmount(() => controller?.abort())
+function refreshOnFocus() {
+  if (!controller) void load(true)
+}
+onMounted(() => window.addEventListener('focus', refreshOnFocus))
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', refreshOnFocus)
+  controller?.abort()
+})
 
-async function load() {
+async function load(background = false) {
   controller?.abort()
   controller = new AbortController()
   const { signal } = controller
   const filter = requested.value
-  loading.value = true
+  // 回到前台时保留已显示的内容，不卸载明细中的焦点和滚动位置。
+  loading.value = !background || !loaded.value || !!failure.value
   failure.value = ''
   try {
     const result = await getOverview(filter, signal)
     if (signal.aborted) return
     loaded.value = { report: result, filter }
     const previous = returning?.drill ?? drill.value
-    if (previous) {
+    if (previous && (!background || returning || previous.version !== result.version)) {
       resume.value = returning?.sample
       if (resume.value && previous.version !== result.version) resume.value = { ...resume.value, cursors: [null], top: 0 }
       drill.value = { ...previous, version: result.version }
@@ -80,7 +88,10 @@ async function load() {
   } catch (error) {
     if (!signal.aborted) failure.value = error instanceof Error ? error.message : '读取个人战绩失败。'
   } finally {
-    if (!signal.aborted) loading.value = false
+    if (!signal.aborted) {
+      controller = undefined
+      loading.value = false
+    }
   }
 }
 watch(() => JSON.stringify(requested.value), () => { drill.value = null; void load() }, { immediate: true })
@@ -115,7 +126,7 @@ function returned(restored: boolean) {
       <button type="button" class="btn" :disabled="loading" @click="aiRefresh++; load()">刷新统计</button>
     </header>
     <p v-if="loading" role="status">正在读取个人战绩…</p>
-    <div v-if="failure" class="alert alert--bad" role="alert">{{ failure }} <button class="btn" type="button" @click="load">重试读取统计</button></div>
+    <div v-if="failure" class="alert alert--bad" role="alert">{{ failure }} <button class="btn" type="button" @click="load()">重试读取统计</button></div>
     <p v-if="loaded && (loading || failure)" role="status">显示上次读取结果：{{ scopeText(loaded.report.scope) }} · {{ loaded.filter.market ? marketLabels[loaded.filter.market] : '全部玩法' }} · {{ cashTime(loaded.report.as_of) }}（北京）</p>
     <ScoreRefresh v-if="!personal" @refreshed="aiRefresh++; load()" />
     <nav v-if="todo" class="queue num" :class="{ clear: !todo.unchecked_count && !todo.count }" aria-label="全部未处理">
@@ -126,42 +137,45 @@ function returned(restored: boolean) {
     </nav>
     <div v-if="!personal" class="today panel">
       <section class="panel-pad">
-        <h3 class="section-title">个人实战 · 北京结算日 <small>{{ report?.today_date }}</small></h3>
+        <h3 class="section-title">个人实战 <small>{{ report?.today_date }}</small></h3>
         <div v-if="report && !report.today.count" class="today-empty">
-          <strong>今日暂无已核对的结算</strong>
-          <p>核对实际净额与结算时间后，这里会显示盈亏、投入和命中率。</p>
-          <RouterLink :to="todo?.unchecked_count ? '/records?check=unchecked' : '/records?create=1'">{{ todo?.unchecked_count ? '去核对注单' : '记一笔注单' }} ↗</RouterLink>
+          <strong>今日暂无已结算注单</strong>
+          <p>标记结算后自动更新战绩，无需先核对盈亏。</p>
+          <RouterLink :to="todo?.count ? '/records?status=pending' : '/records?create=1'">{{ todo?.count ? '查看待结算注单' : '记一笔注单' }} ↗</RouterLink>
         </div>
         <PersonalMetrics v-else-if="report" compact :summary="report.today" @inspect="inspect($event, { date: report?.today_date, global: true })" />
         <p v-else-if="failure">今日摘要暂不可用。</p>
       </section>
       <EvaluationPanel class="panel-pad" mode="today" :refresh="aiRefresh" :review-enabled="reviewEnabled" />
     </div>
-    <p v-if="todo && (todo.missing_date_count || todo.missing_currency_count || todo.missing_net_count)" class="alert alert--warn">全部记录中币种缺失或非人民币 {{ todo.missing_currency_count }} 笔；已核对记录中缺结算日期 {{ todo.missing_date_count }} 笔，缺实际净额 {{ todo.missing_net_count }} 笔。</p>
+    <aside v-if="todo && (todo.missing_date_count || todo.missing_currency_count || todo.missing_net_count)" class="alert alert--warn" aria-label="现金入账缺项">
+      <span>现金未入账（全部日期）：<template v-if="todo.missing_date_count">已核对但缺实际结算时间 {{ todo.missing_date_count }} 笔。</template><template v-if="todo.missing_net_count">已核对但缺净额 {{ todo.missing_net_count }} 笔。</template><template v-if="todo.missing_currency_count">未填币种或非人民币 {{ todo.missing_currency_count }} 笔。</template></span>
+      <RouterLink class="link" :to="todo.missing_date_count || todo.missing_net_count ? '/records?check=confirmed' : '/records'">去注单记录补齐 ↗</RouterLink>
+    </aside>
     <section class="panel panel-pad trend">
-      <h3 class="section-title">{{ personal ? '个人实战 · 北京结算日' : '区间表现' }} <small v-if="report && personal">{{ scopeText(report.scope) }}</small></h3>
+      <h3 class="section-title">区间表现 <small v-if="report && personal">{{ scopeText(report.scope) }}</small></h3>
       <StatisticsFilters :filter="requested" :fallback="report?.scope" />
       <div v-if="!personal" class="overview-grid">
         <section>
-          <h3 class="section-title">个人实战 <small v-if="report">{{ scopeText(report.scope) }} · 北京</small></h3>
+          <h3 class="section-title">个人实战 <small v-if="report">{{ scopeText(report.scope) }}</small></h3>
           <PersonalMetrics v-if="report?.summary.count" compact :summary="report.summary" @inspect="inspect($event)" />
-          <p v-else-if="report">当前范围暂无已核对的结算。已确认的人民币净额按实际结算日累计。</p>
+          <p v-else-if="report">当前范围暂无已结算注单。</p>
           <RouterLink :to="{ query: { tab: 'personal', ...requested } }">查看个人战绩 ↗</RouterLink>
         </section>
         <EvaluationPanel mode="period" :refresh="aiRefresh" :review-enabled="reviewEnabled" />
       </div>
       <template v-if="personal && report">
         <PersonalMetrics v-if="report.summary.count" :summary="report.summary" @inspect="inspect($event)" />
-        <p class="text-2 rule">仅计入已核对且有实际结算日期的人民币净额。ROI 使用风险额与净额均确认的赢、输、走盘；命中率不含走盘和作废。</p>
+        <p v-if="report.summary.count" class="text-2 rule">命中率只算输赢。已核对的人民币净额按北京实际结算日入账；ROI 只算已入账且确认风险额的赢、输和走盘。</p>
         <EmptyState v-if="report.personal_status === 'empty'" title="还没有注单"><template #actions><RouterLink class="btn" to="/records?create=1">记一笔</RouterLink></template></EmptyState>
-        <EmptyState v-else-if="!report.summary.count" title="当前范围没有已核对样本">
-          <template #actions><button type="button" class="btn" @click="reset">清除筛选</button><RouterLink class="btn" to="/records?check=unchecked">查看待核对</RouterLink></template>
+        <EmptyState v-else-if="!report.summary.count" title="当前范围暂无已结算注单">
+          <template #actions><button type="button" class="btn" @click="reset">清除筛选</button><RouterLink v-if="todo?.count" class="btn" to="/records?status=pending">查看待结算注单</RouterLink></template>
         </EmptyState>
       </template>
     </section>
     <template v-if="report && report.summary.count">
       <PersonalBreakdown v-if="personal" :report="report" :games="route.query.group === 'games'" @inspect="inspect" @toggle="setGrouping" />
-      <CashTrend :series="report.series" :scope="report.scope" :calendar="personal" @inspect="inspect('net', { date: $event })" />
+      <CashTrend v-if="report.summary.net_count" :series="report.series" :scope="report.scope" :calendar="personal" @inspect="inspect('net', { date: $event })" />
     </template>
     <OverviewActivity v-if="!personal" :filter="requested" :refresh="aiRefresh" />
     <BankrollPanel v-if="personal && loaded" :filter="loaded.filter" :refresh="loaded.report.as_of" />

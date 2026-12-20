@@ -7,7 +7,10 @@ export interface Review {
   overtime?:boolean
   teams?:Metric[]
   markets:Markets<Metric & {base:Metric; trial:Metric|null; reason?:string}>
-  extra:{home?:Players; away?:Players; stats?:{possessions:number; efg:number[]}}
+  extra:{home?:Players; away?:Players; stats?:{
+    possessions:number; efg:number[]; offense?:number[]; defense?:number[]; turnover_pct?:number[]
+    offensive_rebound_pct?:(number|null)[]; opponent_three_pct?:(number|null)[]
+  }}
   baseline?:{pace:(number|null)[]; efg:(number|null)[]; injuries:string[][][]}
   reflection?:string
 }
@@ -33,7 +36,7 @@ export interface Experiment {
   stages:{validate:Stage; holdout?:Stage}
 }
 export interface Learning {
-  today:string; total:number; enabled:boolean; fetch:boolean; ai:boolean; journal:boolean
+  ai_block?:string|null; today:string; total:number; enabled:boolean; fetch:boolean; ai:boolean; journal:boolean
   reports:Report[]; experiments:Experiment[]; trend:Record<string,Markets<Summary>>
 }
 export const markets = { total:'全场总分', spread:'主队净胜分' }

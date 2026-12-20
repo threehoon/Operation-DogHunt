@@ -129,9 +129,9 @@ def resolve_game(session: Session, *, source: str, source_id: str, game_date: da
 
 _PAYLOAD = ('status', 'provider', 'fetched_at', 'capture_completed_at', 'stale', 'selection', 'focus',
             'events', 'details_limit', 'analysis', 'market_signals', 'schedule_rest', 'team_form',
-            'injuries', 'season_strength', 'team_efficiency')
+            'injuries', 'season_strength', 'team_efficiency', 'recent_comparison')
 _VERSIONS = ('prompt_versions', 'prompt_sha256', 'prompt_locked', 'agent_prompt', 'agent_prompt_locked',
-             'decision_version', 'protocol', 'research_refs')
+             'knowledge_sha256', 'analyst_prompt', 'analyst_prompt_locked', 'decision_version', 'protocol', 'research_refs', 'analysis_views', 'analysis_estimates')
 _PRIVATE = {'apikey', 'xapikey', 'authorization', 'headers', 'password', 'secret', 'token', 'accesstoken',
             'reasoning', 'thinking', 'chainofthought', 'instructions', 'messages', 'memory', 'toolcalls'}
 
@@ -324,6 +324,9 @@ def _model(run: AnalysisRun, event: dict, market: str, decisions: list[dict] | N
     unknown = {'decision': 'unrecognized'}
     if run.outcome != 'done' or not run.reply.strip():
         return unknown
+    estimates = (run.versions or {}).get("analysis_estimates") or {}
+    if run.source == "chat" and len(run.snapshot["events"]) == 1 and market in estimates:
+        unknown["estimate"] = estimates[market]
     if decisions is None and len(run.snapshot['events']) == 1:
         label = '让分' if market == 'spread' else '(?:总分|大小分)'
         if re.fullmatch(label + r'[：:]\s*观望[。.]?', run.reply.strip()):
@@ -339,6 +342,8 @@ def _model(run: AnalysisRun, event: dict, market: str, decisions: list[dict] | N
         return unknown
     if status == 'insufficient' and item.get('side'):
         return unknown
+    if "estimate" in unknown:
+        return dict(item, estimate=unknown["estimate"])
     return item
 
 
@@ -370,7 +375,8 @@ def _time_exclusion(run: AnalysisRun, game: GameRevision, card: dict) -> str | N
 
 
 def _quote_exclusion(event: dict, market: str, side: str, book: str | None,
-                     line: Decimal | None, locked_at: datetime, captured_at: datetime) -> str | None:
+                     line: Decimal | None, locked_at: datetime, captured_at: datetime, *,
+                     allow_stale: bool = False) -> str | None:
     quotes = [row for source in event.get('bookmakers', ()) if source.get('key') == book
               for row in source['markets'] if row.get('key') == market + 's']
     if len(quotes) != 1:
@@ -384,7 +390,7 @@ def _quote_exclusion(event: dict, market: str, side: str, book: str | None,
         return 'invalid_source_time'
     if updated > min(locked_at, captured_at):
         return 'late_source'
-    if (locked_at - updated).total_seconds() > STALE_SECONDS:
+    if not allow_stale and (locked_at - updated).total_seconds() > STALE_SECONDS:
         return 'stale_quote'
     names = [event['home_team'], event['away_team']] if market == 'spread' else ['Over', 'Under']
     rows = quote.get('outcomes') or []

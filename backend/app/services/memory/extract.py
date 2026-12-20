@@ -99,6 +99,19 @@ def _candidate(raw: object, turn: MemoryTurn) -> Candidate:
     return Candidate(parent, title, body, kind, scope, event, label, days)
 
 
+def explicit_preference(turn: MemoryTurn) -> Extraction | None:
+    """Only an explicit, standalone request may create a global preference locally."""
+    question = turn.question.split("\n\n本次选场：", 1)[0].strip()
+    match = re.fullmatch(r"(?:请)?记住我的偏好[：:]([^\r\n]+)", question)
+    if not match:
+        return None
+    try:
+        title, body = clean_content("回答偏好", match[1])
+    except ValueError:
+        return Extraction(rejected=1)
+    return Extraction((Candidate("output_pref", title, body, "explicit", "global", None, DEFAULT_SCOPE_LABEL, None),))
+
+
 def parse_extraction(text: str, turn: MemoryTurn, usage: TokenUsage | None = None) -> Extraction:
     try:
         raw = json.loads(text)

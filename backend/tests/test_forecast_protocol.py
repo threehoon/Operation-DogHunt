@@ -24,6 +24,47 @@ def daily_inputs(offset=60):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_daily_and_preview_use_only_matching_official_evidence(self):
+        from app.integrations.nba_report import CODES
+        from app.services.forecast import pregame
+        from forecast_day import observe
+
+        records, at = observe(60, count=1)
+        game = protocol.plan(DAY, records['schedule'])['games'][0]
+        home, away = game['home'], game['away']
+        report = dict(status='matched', matchup=f'{CODES[away]}@{CODES[home]}', game_date=DAY,
+                      published_at=stamp(-500), fetched_at=stamp(-60),
+                      teams={home: dict(submitted=True, players=[dict(player='Official', status='Questionable')]),
+                             away: dict(submitted=False, players=[])})
+        records['injuries'] = dict(sample()['injuries'], teams={
+            home: [dict(player='Backup', status='Out')], away: [dict(player='Other', status='Out')]})
+        records['official_reports'] = {'day-9700': report}
+        daily = protocol.capture(game, 60, at, records)
+        info = daily['evidence']
+        self.assertEqual(info['sources']['injuries']['submitted'], {'home': True, 'away': False})
+        self.assertEqual(info['sources']['injuries_backup']['provider'], 'DunkAPI')
+        self.assertNotIn(away, info['inputs']['injuries']['teams'])
+        preview, _ = pregame._inputs(game, at, records)
+        for snapshot in (daily['payload'], preview):
+            card = snapshot['analysis']['day-9700']
+            self.assertEqual(card['sources']['injuries'], stamp(-500))
+            self.assertIn('Official', str(card['factors']))
+            self.assertNotIn('Backup', str(card['factors']))
+            self.assertIn('injuries', card['checks'])
+        malformed = deepcopy(report['teams'])
+        malformed[home]['players'][0]['player'] = 123
+        for change in (dict(fetched_at=stamp(1)), dict(matchup='X@Y'), dict(game_date='2026-11-30'),
+                       dict(teams=malformed)):
+            records['official_reports']['day-9700'] = dict(report, **change)
+            fallback = protocol.capture(game, 60, at, records)
+            self.assertTrue(fallback['evidence']['inputs']['injuries']['fallback_only'])
+            self.assertNotIn('Official', str(fallback['payload']))
+        report['teams'][away] = dict(submitted=True, players=[dict(player='Other', status='Out')])
+        records['official_reports']['day-9700'] = report
+        complete = protocol.capture(game, 60, at, records)['evidence']
+        self.assertNotIn('injuries_backup', complete['sources'])
+        self.assertIsNone(complete['inputs']['injuries']['backup'])
+
     def test_full_board_shared_windows(self):
         from forecast_day import manifest, observe, schedule
         daily = manifest()['games']

@@ -81,7 +81,7 @@ class Learning(TestCase):
         with session_scope() as s:
             lock(s)
         self.run_day(finals(1))
-        options = make_settings(forecast_learning_ai=True,forecast_learning_max_cost=10,
+        options = make_settings(forecast_learning_ai=True,
                                 forecast_learning_approval_ref='offline')
         request = AsyncMock(side_effect=TimeoutError())
         with patch.object(reflection.daily_invoke,'request_model',request), \
@@ -91,24 +91,37 @@ class Learning(TestCase):
         self.assertEqual(request.await_count,1)
         self.assertEqual(dashboard.read()['reports'][0]['ai'],'failed')
 
-    def test_unknown_price_keeps_successful_reply_and_usage(self):
+    def test_unpriced_reflection_requires_approval_and_counts_once_across_reports(self):
         with session_scope() as s:
             lock(s)
         self.run_day(finals(1))
-        settings = make_settings(forecast_learning_ai=True, forecast_learning_max_cost=1,
-                                 forecast_learning_approval_ref='offline',
+        settings = make_settings(forecast_learning_ai=True, forecast_learning_approval_ref='',
                                  chat_price_input_per_million=0, chat_price_output_per_million=0)
         request = AsyncMock(return_value=SimpleNamespace(
             reply='检测偏差', usage=SimpleNamespace(input_tokens=100, output_tokens=21)))
         with (patch.object(reflection.daily_invoke, 'request_model', request),
               patch.object(reflection.daily_invoke, 'chat_settings', return_value=settings)):
             reflection.reflect(D, settings)
+            request.assert_not_awaited()
+            with session_scope() as s:
+                self.assertFalse(s.get(LearningDay, D).ai)
+                self.assertIn('授权', dashboard.summary(s, settings)['ai_block'])
+            settings.forecast_learning_approval_ref = 'offline'
             reflection.reflect(D, settings)
+            reflection.reflect(D, settings)
+            earlier = D - timedelta(days=1)
+            with session_scope() as s:
+                self.assertIsNone(dashboard.summary(s, settings)['ai_block'])
+                missing = make_settings(forecast_learning_ai=True, forecast_learning_approval_ref='ok', model_api_key='')
+                self.assertIn('尚未配置', dashboard.summary(s, missing)['ai_block'])
+                row = s.get(LearningDay, D)
+                s.add(LearningDay(day=earlier, report=row.report, digest=row.digest, ai={}, updated_at=NOW))
+            reflection.reflect(earlier, settings)
         self.assertEqual(request.await_count, 1)
         with session_scope() as s:
             ai = s.get(LearningDay, D).ai
             self.assertEqual((ai['state'], ai['text'], ai['cost_state'], ai['cost']),
-                             ('done', '检测偏差', 'unknown_provider_price', None))
+                             ('done', '检测偏差', 'not_tracked', None))
             self.assertEqual(ai['usage'], {'input_tokens': 100, 'output_tokens': 21})
 
     def test_unregistered_pending_fixture_blocks_reflection_until_final(self):
@@ -117,7 +130,7 @@ class Learning(TestCase):
         partial = finals(2)
         partial['games'][1]['status'] = 'Q4'
         self.run_day(partial)
-        settings = make_settings(forecast_learning_ai=True, forecast_learning_max_cost=10,
+        settings = make_settings(forecast_learning_ai=True,
                                  forecast_learning_approval_ref='offline')
         request = AsyncMock(return_value=SimpleNamespace(reply='两场结束', usage=None))
         with (patch.object(reflection.daily_invoke, 'request_model', request),
@@ -302,6 +315,15 @@ class Learning(TestCase):
         info=sources.box_metrics(tables,facts)
         self.assertEqual(info['possessions'],102)
         self.assertEqual(info['efg'],[50,48.9])
+        self.assertEqual(info['offense'], [107.8, 105.9])
+        self.assertEqual(info['defense'], [105.9, 107.8])
+        self.assertEqual(info['offensive_rebound_pct'], [25, 25])
+        self.assertEqual(info['opponent_three_pct'], [33.3, 33.3])
+        self.assertEqual(sources.box_metrics(tables, dict(facts,home='BOS',away='ATL',score=[108,110]))['offense'],
+                         info['defense'])
+        tables['team_seasons'].append(tables['team_seasons'][0])
+        self.assertIsNone(sources.box_metrics(tables, facts))
+        tables['team_seasons'].pop()
         self.assertIsNone(sources.box_metrics(tables,dict(facts,score=[111,108])))
 
     def test_report_stale_after_correction(self):
@@ -309,7 +331,7 @@ class Learning(TestCase):
             lock(s)
         snap=finals(1)
         self.run_day(snap)
-        options=make_settings(forecast_learning_ai=True,forecast_learning_max_cost=10,
+        options=make_settings(forecast_learning_ai=True,
                               forecast_learning_approval_ref='offline')
         request=AsyncMock(return_value=SimpleNamespace(reply='本日偏高',usage=None))
         with patch.object(reflection.daily_invoke,'request_model',request), \

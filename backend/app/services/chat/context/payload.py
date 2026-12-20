@@ -108,14 +108,15 @@ def build_payload(board: OddsBoard, selection: OddsSelection | None, messages: l
     few = bool(detailed)
     form = form_context(schedule, detailed) if few else None
     sections = {
-        "schedule_rest": rest_context(schedule, detailed) if few else None,
+        "schedule_rest": rest_context(schedule, detailed, season) if few else None,
         "team_form": form,
         "injuries": injury_context(injuries, detailed, now=as_of, form=form) if few else None,
         "season_strength": strength_context(season, detailed) if few else None,
         "team_efficiency": efficiency_context(team_stats, detailed, now=as_of) if few else None,
     }
     started = perf_counter()
-    inputs = {**sections, '_raw': {'schedule': schedule, 'season': season, 'team_stats': team_stats},
+    inputs = {**sections, '_raw': {'schedule': schedule, 'season': season, 'team_stats': team_stats,
+                                   'extras': board.extras.model_dump() if board.extras else None},
               '_clock': {'now': as_of, 'stale': board.stale}}
     analysis = analyze(board, full, selection.bookmaker_key if selection else None, signals, inputs, history, stats) if few else None
     if stats is not None:

@@ -14,7 +14,7 @@ from app.core import applog
 from app.core.config import Settings
 from app.models.memory import DEFAULT_OWNER, MemoryChild, MemoryExtraction, MemoryUsage, utcnow
 from app.schemas.chat import ChatRequest
-from app.services.memory.extract import MemoryTurn, extract_turn
+from app.services.memory.extract import MemoryTurn, explicit_preference, extract_turn
 from app.services.memory.maintenance import run_periodic
 from app.services.memory.write import MAX_ATTEMPTS, begin_attempt, fail_attempt, finish_attempt, mark_unstarted, memory_transaction
 
@@ -89,8 +89,13 @@ class MemoryJobs:
         if self.settings.memory_maintenance_enabled:
             self.maintenance = asyncio.create_task(self._maintain(), context=Context())
 
+    def _preference(self, turn: MemoryTurn):
+        if self.settings.memory_mode == "on" and self.settings.memory_explicit_preferences:
+            return explicit_preference(turn)
+        return None
+
     def schedule(self, turn: MemoryTurn, ids: tuple[str, ...]) -> None:
-        if self.stopping or self.worker is None or not (self.settings.memory_write or ids):
+        if self.stopping or self.worker is None or not (self.settings.memory_write or ids or self._preference(turn)):
             return
         if self.pending.full():
             dropped, _ = self.pending.get_nowait()
@@ -128,14 +133,16 @@ class MemoryJobs:
                     await asyncio.to_thread(_record_usage, turn.trace_id, ids)
                 except Exception as exc:
                     applog.event(logger, "memory.usage.failed", "记忆使用记录未保存", level=logging.WARNING, error=exc)
-            if not self.settings.memory_write:
+            local = self._preference(turn)
+            if not self.settings.memory_write and local is None:
                 return
             attempt = None
             try:
-                attempt = await asyncio.to_thread(begin_attempt, turn.trace_id, self.settings.model_name)
+                source = "explicit-preference-v1" if local is not None else self.settings.model_name
+                attempt = await asyncio.to_thread(begin_attempt, turn.trace_id, source)
                 if attempt is None:
                     return
-                extraction = await extract_turn(self.settings, turn)
+                extraction = local if local is not None else await extract_turn(self.settings, turn)
                 result = await asyncio.to_thread(finish_attempt, turn.trace_id, attempt, extraction)
                 self._usage_log(extraction.usage, outcome=result.outcome)
                 if result.rejected or result.capacity:

@@ -27,6 +27,36 @@ def money(value: Decimal | None) -> str | None:
     return integer + "." + fraction.rstrip("0").ljust(2, "0")
 
 
+def inclusion_reasons(metric: api.Metric, *, status: str, confirmed: bool, at: datetime | None,
+                      net: Decimal | None, risk: Decimal | None, currency: str | None) -> list[str]:
+    """Outcomes follow the current wager status; money requires a current confirmation."""
+    if metric not in ("records", "hit_rate", "confirmed_net", "net", "roi", "risk"):
+        raise ValueError(f"metric {metric!r} is evaluated by the caller")
+    if status == "pending":
+        return ["待结算"]
+    if metric == "records":
+        return []
+    if metric == "hit_rate":
+        if status in ("push", "void"):
+            return ["走盘不计命中率" if status == "push" else "作废不计命中率"]
+        return []
+    if not confirmed:
+        return ["尚未核对"]
+    reasons: list[str] = []
+    if metric != "confirmed_net" and at is None:
+        reasons.append("缺少实际结算时间")
+    if net is None:
+        reasons.append("缺少已确认的实际净额")
+    if metric in ("roi", "risk"):
+        if status == "void":
+            reasons.append("作废不计投入及 ROI")
+        elif risk is None:
+            reasons.append("缺少已确认的风险额")
+    if currency != "CNY":
+        reasons.append("币种不明" if not currency else "非人民币金额")
+    return reasons
+
+
 @dataclass(frozen=True)
 class Entry:
     wager: Wager
@@ -37,8 +67,19 @@ class Entry:
     currency: str | None
 
     @property
-    def day(self):
-        return self.at.astimezone(BEIJING).date() if self.at else None
+    def attribution(self) -> tuple[date | None, api.DateSource | None]:
+        # A fallback groups results; it never supplies a settlement instant.
+        if self.wager.status == "pending":
+            return None, None
+        if self.at is not None:
+            return self.at.astimezone(BEIJING).date(), "settlement"
+        if self.wager.commence_time is not None:
+            return self.wager.commence_time.astimezone(BEIJING).date(), "commence"
+        return self.wager.game_date, "game"
+
+    @property
+    def day(self) -> date | None:
+        return self.attribution[0]
 
     @property
     def game(self):
@@ -57,33 +98,15 @@ class Entry:
         status = self.wager.status
         if metric == "unchecked":
             return [] if self.unchecked else ["不属于待核对注单"]
-        reasons = []
         if metric == "pending":
             if status != "pending":
                 return ["已结算"]
-            if self.risk is None:
-                reasons.append("待结算风险额未知")
-        else:
-            if not self.confirmed:
-                return ["待结算" if status == "pending" else "尚未核对"]
-            if not self.at:
-                reasons.append("缺少实际结算时间")
-            if metric == "records":
-                return reasons
-            if metric == "hit_rate":
-                if status in ("push", "void"):
-                    reasons.append("走盘不计命中率" if status == "push" else "作废不计命中率")
-                return reasons
-            if self.net is None:
-                reasons.append("缺少已确认的实际净额")
-            if metric in ("roi", "risk"):
-                if status == "void":
-                    reasons.append("作废不计投入及 ROI")
-                elif self.risk is None:
-                    reasons.append("缺少已确认的风险额")
-        if self.currency != "CNY":
-            reasons.append("币种不明" if not self.currency else "非人民币金额")
-        return reasons
+            reasons = [] if self.risk is not None else ["待结算风险额未知"]
+            if self.currency != "CNY":
+                reasons.append("币种不明" if not self.currency else "非人民币金额")
+            return reasons
+        return inclusion_reasons(metric, status=status, confirmed=self.confirmed, at=self.at,
+                                 net=self.net, risk=self.risk, currency=self.currency)
 
 
 def read_entries() -> list[Entry]:
@@ -99,7 +122,7 @@ def current_entries(session) -> list[Entry]:
     ).options(load_only(
         Wager.id, Wager.revision, Wager.status, Wager.game_date, Wager.home_team, Wager.away_team,
         Wager.market_type, Wager.market, Wager.selection, Wager.currency, Wager.odds, Wager.odds_format,
-        Wager.stake, Wager.amount_basis, Wager.placed_at,
+        Wager.stake, Wager.amount_basis, Wager.placed_at, Wager.commence_time,
     )).order_by(c.actual_settled_at.asc().nulls_last(), Wager.id)
     entries = []
     for wager, version, at, net, risk, currency in session.execute(query):
@@ -112,14 +135,17 @@ def current_entries(session) -> list[Entry]:
 def summarize(rows: list[Entry]) -> api.Summary:
     counted = [r for r in rows if not r.reasons("records")]
     statuses = Counter(r.wager.status for r in counted)
-    cash = [r for r in counted if not r.reasons("net")]
+    confirmed = [r for r in counted if not r.reasons("confirmed_net")]
+    cash = [r for r in confirmed if not r.reasons("net")]
     paired = [r for r in cash if not r.reasons("roi")]
     missing = [r for r in cash if r.risk is None and r.wager.status != "void"]
     risk = sum(r.risk for r in paired) if paired else None
     roi_net = sum(r.net for r in paired) if paired else None
     decisive = statuses["win"] + statuses["loss"]
     return api.Summary(
-        count=len(counted), net_count=len(cash), net=money(sum(r.net for r in cash)) if cash else None,
+        count=len(counted), fallback_count=sum(r.at is None for r in counted),
+        confirmed_net_count=len(confirmed), confirmed_net=money(sum(r.net for r in confirmed)) if confirmed else None,
+        net_count=len(cash), net=money(sum(r.net for r in cash)) if cash else None,
         risk=money(risk), roi_net=money(roi_net), roi_count=len(paired), roi=float(roi_net / risk) if risk else None,
         missing_risk_count=len(missing), missing_risk_net=money(sum(r.net for r in missing)) if missing else None,
         wins=statuses["win"], losses=statuses["loss"], pushes=statuses["push"], voids=statuses["void"],
@@ -143,7 +169,7 @@ def snapshot():
     entries = read_entries()
     now = datetime.now(UTC)
     today = now.astimezone(BEIJING).date()
-    digest = sha256(f"personal-v1:{today}".encode())
+    digest = sha256(f"personal-v2:{today}".encode())
     for row in entries:
         digest.update(f"{row.wager.id}:{row.wager.revision};".encode())
     return entries, now, today, digest.hexdigest()
@@ -168,10 +194,10 @@ def period_scope(dates: list[date], today: date, query: api.Period) -> api.Scope
 
 
 def select_period(rows: list[Entry], today: date, query: api.Period) -> tuple[api.Scope, list[Entry]]:
-    scope = period_scope([r.day for r in rows if r.at], today, query)
-    # Undated rows appear as exclusions only. Never substitute the status-update time.
+    scope = period_scope([day for r in rows if (day := r.day) is not None], today, query)
+    # Only pending rows can appear as undated exclusions across periods.
     selected = [r for r in rows if (not query.market or query.market == r.market)
-                and (r.at is None or scope.start <= r.day <= scope.to)]
+                and (r.wager.status == "pending" or scope.start <= r.day <= scope.to)]
     return scope, selected
 
 
@@ -179,7 +205,7 @@ def trend(rows: list[Entry], scope: api.Scope) -> tuple[list[api.Daily], api.Dra
     totals = defaultdict(Decimal)
     counts = Counter()
     balance = peak = worst = Decimal(0)
-    peak_at = datetime.combine(scope.start, time.min, BEIJING).astimezone(UTC)
+    peak_at = None if scope.start == date.min else datetime.combine(scope.start, time.min, BEIJING).astimezone(UTC)
     worst_peak = trough = recovery = None
     for row in rows:
         if row.reasons("net"):
@@ -208,7 +234,7 @@ def streak(rows: list[Entry]) -> api.Streak:
     current, length = None, 0
     longest = {"win": 0, "loss": 0}
     for row in rows:
-        if row.reasons("hit_rate"):
+        if not row.confirmed or row.at is None or row.reasons("hit_rate"):
             continue
         status = row.wager.status
         length = length + 1 if current == status else 1
@@ -248,11 +274,13 @@ def sample(row: Entry, metric: api.Metric, reasons: list[str]) -> api.Sample:
             numerator, denominator = money(row.net), money(row.risk)
         elif metric in ("risk", "pending"):
             numerator = money(row.risk)
-        elif metric == "net":
+        elif metric in ("net", "confirmed_net"):
             numerator = money(row.net)
         else:
             numerator = "1"
+    stat_date, date_source = row.attribution
     return api.Sample(
+        stat_date=stat_date, date_source=date_source,
         id=w.id, revision=w.revision, game_date=w.game_date, home_team=w.home_team, away_team=w.away_team,
         market=w.market, market_type=row.market, selection=w.selection, status=w.status, confirmed=row.confirmed,
         actual_settled_at=row.at, currency=row.currency, net=money(row.net), risk=money(row.risk),

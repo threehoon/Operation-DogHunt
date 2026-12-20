@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { lookupPredictions, markReference, type Prediction } from '@/api/references'
-import { cashTime, fieldChoices } from './wagerDisplay'
+import { cashTime, fieldChoices, wagerMatch } from './wagerDisplay'
 
 const props = defineProps<{ requestId?: string; predictionId?: string; placedAt?: string | null }>()
 const decisions = { recommend: '明确推荐', lean: '倾向', pass: '观望', insufficient: '资料不足', unrecognized: '未识别' }
@@ -50,7 +50,7 @@ async function mark(row: Prediction) {
 }
 
 function label(p: Prediction) {
-  return `${p.away_team} vs ${p.home_team} · ${p.engine === 'model' ? '模型' : '程序'} · ${fieldChoices.market_type[p.market]}`
+  return `${wagerMatch(p)} · ${p.engine === 'model' ? '模型' : '程序'} · ${fieldChoices.market_type[p.market]}`
 }
 </script>
 

@@ -60,7 +60,8 @@ void load()
     <p v-if="error" role="alert" class="alert alert--bad">{{ error }}</p>
     <p v-if="busy" role="status">核对学习记录中…</p>
     <template v-if="data">
-      <p>自动复盘{{ data.enabled ? '已开启' : '未开启' }} · {{ data.enabled && data.fetch ? '自动查分' : '只读本机比分' }} · AI 总结{{ data.enabled && data.ai ? '已配置开关' : '未开启' }}</p>
+      <p>自动复盘{{ data.enabled ? '已开启' : '未开启' }} · {{ data.enabled && data.fetch ? '自动查分' : '只读本机比分' }} · AI 总结{{ data.enabled && data.ai ? (data.ai_block ? '已暂停' : '已开启（美东每天最多 1 次）') : '未开启' }}</p>
+      <p v-if="data.enabled && data.ai_block" class="note">{{ data.ai_block }}</p>
       <p v-if="!data.journal" class="notice">审核簿未连接。仍可积累案例，连接后才能登记试算和启用经验。</p>
       <h3>知识库增长</h3>
       <div class="grid counts">

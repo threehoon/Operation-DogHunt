@@ -1,4 +1,4 @@
-import { dateTime } from '@/components/odds/format'
+import { dateTime, nbaTeams } from '@/components/odds/format'
 import { wagerFields } from '@/types/wagers'
 import type { BetRecord, WagerField, WagerFilter, WagerGame, WagerStatus } from '@/types/wagers'
 
@@ -37,7 +37,14 @@ export function easternToday(): string {
   return ['year', 'month', 'day'].map(key => parts.find(part => part.type === key)?.value).join('-')
 }
 
-export const wagerMatch = (game: WagerGame) => `${game.away_team} vs ${game.home_team}`
+function teamLabel(code: string): string {
+  const team = nbaTeams.find(candidate => candidate.code === code)
+  return team ? `${team.label}（${code}）` : code
+}
+
+export function wagerMatch(game: Pick<WagerGame, 'away_team' | 'home_team'>): string {
+  return `${teamLabel(game.away_team)} vs ${teamLabel(game.home_team)}`
+}
 export const matchupTime = (game: WagerGame) => game.commence_time ? `${dateTime(game.commence_time)}（北京时间）` : '开赛时间未记录'
 export const wagerAmount = (row: BetRecord) => [row.stake ?? '—', row.currency].filter(Boolean).join(' ')
 export const detailLabel = (row: BetRecord) => `详情 ${wagerMatch(row.game)}（注单 ${row.id}）`
@@ -96,4 +103,55 @@ export function fieldValue(field: WagerField, value: string): string | null {
     return sign + whole + (decimals ? `.${decimals}` : '')
   }
   return trimmed
+}
+
+/* —— 盈亏展示与效果统计入账（口径以后端 statistics 字段为准，前端不重复判定） —— */
+export function signedMoney(value: string, currency: string | null = 'CNY'): string {
+  const amount = Number(value)
+  if (!Number.isFinite(amount)) return `${value}${currency ? ' ' + currency : ''}`
+  const formatted = Math.abs(amount).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const sign = amount > 0 ? '+' : amount < 0 ? '-' : ''
+  return `${sign}${formatted}${currency ? ' ' + currency : ''}`
+}
+
+export function confirmedNetTotals(rows: BetRecord[]): { currency: string; total: number; count: number }[] {
+  const totals = new Map<string, { total: number; count: number }>()
+  for (const row of rows) {
+    const net = row.reconciliation?.actual_net
+    if (net === null || net === undefined) continue
+    const currency = row.reconciliation?.currency || row.currency || '币种不明'
+    const current = totals.get(currency) ?? { total: 0, count: 0 }
+    current.total += Number(net)
+    current.count += 1
+    totals.set(currency, current)
+  }
+  return [...totals].map(([currency, value]) => ({ currency, ...value }))
+}
+
+export function statisticsTotals(rows: BetRecord[]): { counted: number; netCount: number; net: number | null } {
+  const counted = rows.filter(row => row.statistics.counted).length
+  const netRows = rows.filter(row => row.statistics.net_counted)
+  return {
+    counted,
+    netCount: netRows.length,
+    net: netRows.length ? netRows.reduce((sum, row) => sum + Number(row.reconciliation?.actual_net ?? '0'), 0) : null,
+  }
+}
+
+const completableReasons = new Set(['缺少实际结算时间', '缺少已确认的实际净额'])
+
+/** 已核对但未入账，且缺的只是结算时间或净额，可以在核对抽屉里补齐。 */
+export function canCompleteStatistics(row: BetRecord): boolean {
+  return !!row.reconciliation && !row.statistics.net_counted && row.reconciliation.currency === 'CNY'
+    && row.statistics.reasons.length > 0 && row.statistics.reasons.every(reason => completableReasons.has(reason))
+}
+
+export function exclusionSummary(rows: BetRecord[]): string {
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    for (const reason of row.reconciliation && !row.statistics.net_counted ? row.statistics.reasons : []) {
+      counts.set(reason, (counts.get(reason) ?? 0) + 1)
+    }
+  }
+  return [...counts].map(([reason, count]) => `${reason} ${count} 笔`).join('；')
 }

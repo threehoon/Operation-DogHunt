@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.wager_inputs import (
-    CorrectWager, CreateWager, LedgerPage, ReconciliationEvent, TradeFields, WagerRecord,
+    CorrectWager, CreateWager, LedgerPage, ReconciliationEvent, TradeFields, WagerRecord, WagerStatistics,
 )
 from app.db.session import get_engine, session_scope
 from app.models.wagers import Wager, WagerReconciliation
@@ -81,6 +81,14 @@ def _record(row: Wager, current: WagerReconciliation | None = None, session=None
                     or (final and scoring._standard_line(row.market_type, row.side, row.line)
                         and scoring._verdict(scoring._margin(row.market_type, row.side, row.line, final)) != row.status)):
                 state = "discrepancy"
+    from app.services.personal_statistics import inclusion_reasons
+
+    confirmed = current is not None
+    common = dict(status=row.status, confirmed=confirmed, at=current.actual_settled_at if current else None,
+                  net=current.actual_net if current else None, risk=current.risk_amount if current else None,
+                  currency=current.currency if current else row.currency)
+    counted = not inclusion_reasons("records", **common)
+    reasons = inclusion_reasons("net", **common)
     return WagerRecord(
         id=row.id, revision=row.revision, status=row.status, game=game,
         market=row.market, selection=row.selection, notes=row.notes, currency=row.currency,
@@ -88,11 +96,14 @@ def _record(row: Wager, current: WagerReconciliation | None = None, session=None
         created_at=row.created_at, updated_at=row.updated_at, settled_at=row.settled_at,
         **{key: getattr(row, key) for key in TradeFields.model_fields},
         reconciliation=event(current) if current else None, reconciliation_state=state,
+        statistics=WagerStatistics(counted=counted, net_counted=not reasons, reasons=reasons),
     )
 
 
 def trade_snapshot(row: Wager) -> dict:
-    return _record(row).model_dump(mode="json", exclude={"history", "reconciliation", "reconciliation_state", "notes"})
+    return _record(row).model_dump(mode="json", exclude={
+        "history", "reconciliation", "reconciliation_state", "statistics", "notes",
+    })
 
 
 def _detail(session: Session, row: Wager) -> WagerRecord:

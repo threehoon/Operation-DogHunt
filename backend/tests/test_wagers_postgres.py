@@ -208,6 +208,36 @@ class WagersPostgresTests(unittest.TestCase):
         from test_forecast_budget import check_budget_pg
         check_budget_pg(self)
 
+    def test_unpriced_daily_calls_compete_for_one_remaining_attempt(self):
+        from unittest.mock import Mock
+        from app.services.forecast import daily_auto, daily_invoke, worker
+        from app.models.forecast_budget import BudgetClaim
+        from test_forecast_daily_auto import make_settings, DAILY_ANSWER, observe, DAY
+
+        daily_auto.reset_state()
+        self.addCleanup(daily_auto.reset_state)
+        settings = make_settings(forecast_daily_max_calls=1, forecast_daily_workers=2)
+        data, now = observe(60, count=2)
+        invoke = Mock(return_value=worker.Answer(DAILY_ANSWER, None))
+        with patch.object(daily_auto, '_utcnow', return_value=now):
+            ready = worker.tick(DAY, data, versions=dict(daily_invoke.build_versions(settings), limit_mode='calls'),
+                                model_offsets=(60,), clock=lambda: now)['model_ready']
+            plans = [daily_auto._plan_call(DAY, settings, slot)[0] for slot in ready]
+            self.assertEqual(len(plans), 2)
+            self.assertTrue(all(plans))
+            gate = threading.Barrier(2, timeout=5)
+
+            def compete(plan):
+                gate.wait()
+                daily_auto._run_task(plan['slot_id'], plan, settings)
+
+            with patch.object(daily_invoke, 'make_invoke', return_value=invoke), ThreadPoolExecutor(2) as pool:
+                list(pool.map(compete, plans))
+        invoke.assert_called_once()
+        with db.session_scope() as session:
+            claim = session.query(BudgetClaim).one()
+            self.assertEqual((claim.state, claim.actual_cost), ('success', None))
+
     def test_daily_dispatch_race(self):
         from decimal import Decimal
         from unittest.mock import Mock
@@ -345,13 +375,24 @@ class WagersPostgresTests(unittest.TestCase):
         record = snapshot()
         board = OddsBoard(**record, message='隔离样例')
         request = {'messages': [{'role': 'user', 'content': '分析这场'}], 'odds_selection': record['selection']}
+        event = record['events'][0]
+        stamp = '2026-12-11T16:59:00Z'
+        card = {
+            'version': 'match_analysis_v2', 'home': event['home_team'], 'away': event['away_team'],
+            'commence_time': event['commence_time'],
+            'sources': {'odds': stamp, 'spread_quote': stamp, 'total_quote': stamp}, 'checks': [],
+            'spread': {'status': 'lean', 'side': event['away_team'], 'estimate': 1, 'point': 3.5,
+                       'book': 'alpha', 'scenarios': [{'label': '近况', 'value': 0}, {'label': '轮换', 'value': 2}]},
+            'total': {'status': 'pass', 'side': 'Pass', 'estimate': 225, 'point': 220.5,
+                      'book': 'alpha', 'scenarios': [{'label': '慢', 'value': 222}, {'label': '快', 'value': 228}]},
+        }
         from app.core.config import Settings
         settings = Settings(_env_file=None, forecast_archive=True, chat_agent_mode=False, model_name='offline',
                             model_api_key='test', model_base_url='http://localhost', memory_mode='off', memory_write=False)
         self.http.app.dependency_overrides[effective_chat_settings] = lambda: settings
 
         async def answer(*args):
-            yield ChatResponse(reply='让分：推荐客队 +3.5\n大小分：观望', model='stub')
+            yield ChatResponse(reply='最终让分：倾向客队 +3.5\n最终大小分：观望', model='stub')
 
         with ExitStack() as stack:
             for key in ('schedule', 'injuries', 'season', 'team_stats', 'history'):
@@ -359,6 +400,14 @@ class WagersPostgresTests(unittest.TestCase):
             stack.enter_context(patch.object(service, 'read_board', return_value=board))
             stack.enter_context(patch.object(service, 'stream_model', answer))
             stack.enter_context(patch.object(service.applog, 'now_text', return_value='2026-12-11T17:01:00Z'))
+            stack.enter_context(patch.object(service, 'datetime')).now.return_value = datetime(
+                2026, 12, 11, 17, 1, tzinfo=timezone.utc)
+            original_build = service.build_payload
+
+            def build_with_card(*args, **kwargs):
+                return {**original_build(*args, **kwargs), 'analysis': {'ev': card}}
+
+            stack.enter_context(patch.object(service, 'build_payload', side_effect=build_with_card))
             response = self.http.post('/api/v1/chat/stream', json=request)
         self.assertIn('event: done', response.text)
         trace = response.headers['x-trace-id']
@@ -369,7 +418,7 @@ class WagersPostgresTests(unittest.TestCase):
         self.assertEqual(len(items), 4)
         pick, = [i for i in items if i['engine'] == 'model' and i['market'] == 'spread']
         self.assertTrue(pick['eligible'], pick)
-        self.assertEqual((pick['decision'], pick['side']), ('recommend', 'away'))
+        self.assertEqual((pick['decision'], pick['side']), ('lean', 'away'))
         reference = {'prediction_id': pick['id']}
         marked = self.http.post('/api/statistics/references', json=reference, headers=ORIGIN)
         self.assertEqual(marked.status_code, 200, marked.text)
@@ -395,12 +444,15 @@ class WagersPostgresTests(unittest.TestCase):
                     'source': 'chat', 'engine': 'model', 'market': 'spread', 'phase': 'final', 'preset': 'all'})
                 self.assertEqual(result.status_code, 200, result.text[:300])
                 group, = result.json()['groups']
-                self.assertEqual(group['recommendations']['hit_rate'], 1)
+                self.assertIsNone(group['recommendations']['hit_rate'])
+                self.assertEqual(group['counts']['lean'], 1)
+                self.assertEqual(group['leans']['hit_rate'], 1)
                 self.assertEqual(group['samples'][0]['prediction_id'], pick['id'])
-                self.assertEqual(group['calibration'][-1]['wins'], 1)
+                self.assertEqual(group['calibration'][-1]['wins'], 0)
                 self.assertEqual(group['coverage']['sampling']['denominator'], 0)
                 self.assertEqual(group['coverage']['direction']['numerator'], 1)
                 self.assertEqual(group['coverage']['recommendation']['denominator'], 1)
+                self.assertEqual(group['coverage']['recommendation']['rate'], 0)
                 self.assertEqual(group['stability']['pairs'], 0)
                 self.check_linked_comparison(reference, stored)
 
@@ -418,11 +470,12 @@ class WagersPostgresTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text[:350])
         summary = res.json()['summary']
         self.assertEqual([summary[k] for k in ('wagers', 'strict', 'ai_games', 'both_right', 'ai_only', 'excluded')],
-                         [3, 2, 1, 1, 1, 1])
+                         [3, 0, 0, 0, 0, 3])
         rows = {r['wager_id']: r for r in res.json()['items']}
         self.assertEqual(rows[original['id']]['decision_source'], 'unmarked')
-        self.assertEqual(rows[opposite['id']]['relation'], 'opposite')
-        self.assertTrue(any('盘口' in r for r in rows[changed['id']]['reasons']))
+        for row in rows.values():
+            self.assertEqual(row['relation'], 'watch')
+            self.assertTrue(any('未明确推荐' in r for r in row['reasons']))
         self.assertEqual(self.http.get(BASE + '/' + original['id']).json(), original)
 
     def test_research_and_cash_corrections_do_not_change_each_other(self):
@@ -431,7 +484,7 @@ class WagersPostgresTests(unittest.TestCase):
         from test_forecast_archive import chat_data
 
         if not summary.CONTROL.is_file():
-            self.skipTest('requires local r2 control')
+            self.skipTest('requires local r3 control')
         request_id = str(uuid4())
         archive.archive_chat(**chat_data(request_id))
         run = archive.get_run(request_id)
@@ -930,6 +983,27 @@ class WagersPostgresTests(unittest.TestCase):
         self.assertIn("x-trace-id", response.headers)
         return response.json()
 
+    def test_statistics_tracks_settlement_then_undated_and_dated_confirmation(self):
+        row = self.create()
+        path = f"{BASE}/{row['id']}/settlement"
+        for revision, status in enumerate(("loss", "pending", "win"), 1):
+            result = self.http.patch(path, headers=ORIGIN, json={"revision": revision, "status": status})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["statistics"]["counted"], status != "pending")
+            s = self.statistics(day=DAY)["summary"]
+            self.assertEqual((s["wins"], s["losses"], s["confirmed_net"]),
+                             (int(status == "win"), int(status == "loss"), None))
+        self.reconcile(batch(confirmation(row, revision=4, actual_settled_at=None)))
+        report = self.statistics(day=DAY)
+        s = report["summary"]
+        self.assertEqual((s["confirmed_net"], s["net"], s["fallback_count"]), ("100.00", None, 1))
+        item, = self.statistics("samples", day=DAY, version=report["version"], metric="confirmed_net")["items"]
+        self.assertEqual((item["date_source"], item["numerator"]), ("game", "100.00"))
+        self.reconcile(batch(confirmation(row, revision=5, reason="补齐时间")))
+        self.assertEqual(self.statistics(day=DAY)["summary"]["count"], 0)
+        moved = self.statistics()["summary"]
+        self.assertEqual((moved["count"], moved["fallback_count"], moved["net"]), (1, 0, "100.00"))
+
     def test_statistics_drilldown_tracks_only_current_confirmation_after_revision_and_revoke(self):
         row = self.create(market_type="spread", side="home", amount_basis="risk", stake="110", odds="-110")
         self.reconcile(batch(confirmation(row, risk_amount="110")))
@@ -940,6 +1014,8 @@ class WagersPostgresTests(unittest.TestCase):
         query = {"version": report["version"], "metric": "net", "inclusion": "included"}
         samples = self.statistics("samples", **query)
         self.assertEqual((samples["total"], samples["items"][0]["id"]), (1, row["id"]))
+        self.assertEqual((samples["items"][0]["stat_date"], samples["items"][0]["date_source"]),
+                         ("2026-12-13", "settlement"))
         self.reconcile(batch(confirmation(row, revision=2, actual_net="98", risk_amount="110", reason="手续费")))
         self.statistics("samples", expected=409, **query)
         revised = self.statistics()
@@ -949,6 +1025,8 @@ class WagersPostgresTests(unittest.TestCase):
         removed = self.statistics()
         self.assertIsNone(removed["summary"]["net"])
         self.assertEqual(removed["pending"]["unchecked_count"], 1)
+        fallback = self.statistics(day=DAY)["summary"]
+        self.assertEqual((fallback["wins"], fallback["confirmed_net"], removed["summary"]["count"]), (1, None, 0))
 
     def test_statistics_exact_cash_cohort_unknown_risk_and_true_zero(self):
         self.create(amount_basis="risk", stake="200")

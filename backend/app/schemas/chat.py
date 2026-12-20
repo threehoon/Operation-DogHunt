@@ -71,3 +71,5 @@ class ModelStatus(BaseModel):
     configured: bool
     model: str | None
     timeout_seconds: int
+    # 开启两段式分析时，一次回答最多包含后台推演和最终回答两次模型请求。
+    analyst_pass: bool = False

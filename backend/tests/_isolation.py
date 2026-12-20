@@ -11,6 +11,21 @@ import sys
 import tempfile
 from pathlib import Path
 
+import httpx
+
+
+# 整个离线测试进程禁止使用 httpx 的真实传输层。保留 MockTransport 及 ASGI 本地调用。
+def _offline_only(self, request):
+    raise AssertionError('离线测试必须提供模拟 HTTP 响应')
+
+
+async def _async_offline_only(self, request):
+    _offline_only(self, request)
+
+
+httpx.HTTPTransport.handle_request = _offline_only
+httpx.AsyncHTTPTransport.handle_async_request = _async_offline_only
+
 TEMP_ROOT = tempfile.mkdtemp(prefix="doghunt-test-logs-")
 TEST_DATABASE_PATH = Path(TEMP_ROOT) / "test.db"
 TEST_DATABASE_URL = f"sqlite:///{TEST_DATABASE_PATH}"
@@ -28,12 +43,16 @@ FORCED_ENV = {
     "DOGHUNT_MILVUS_STARTUP_CHECK": "false",
     "DOGHUNT_MEMORY_MODE": "off",
     "DOGHUNT_MEMORY_WRITE": "false",
+    "DOGHUNT_MEMORY_EXPLICIT_PREFERENCES": "false",
     "DOGHUNT_FORECAST_LEARNING": "false",
     "DOGHUNT_FORECAST_LEARNING_AI": "false",
     "DOGHUNT_FORECAST_LEARNING_FETCH": "false",
     "DOGHUNT_FORECAST_LEARNING_STATS": "false",
     "DOGHUNT_FORECAST_DAILY_AUTO": "false",
+    "DOGHUNT_PLAYER_DAILY_AUTO": "false",
     "DOGHUNT_FORECAST_ARCHIVE": "false",
+    "DOGHUNT_WEB_SEARCH_PROVIDER": "",
+    "DOGHUNT_WEB_SEARCH_API_KEY": "",
     "DOGHUNT_RESEARCH_JOURNAL": "",
     "DOGHUNT_RESEARCH_PUBLICATIONS": "",
     "DOGHUNT_RESEARCH_INPUTS": "",

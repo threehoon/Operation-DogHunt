@@ -10,6 +10,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 WAGER_PREFIX = "/api/wagers"
 STATISTICS_PREFIX = "/api/statistics"
+ANALYST_PREFIX = "/api/analyst"
+PREDICTION_PREVIEW_PREFIX = "/api/v1/predictions/preview"
 MAX_BODY = 16 * 1024
 MAX_RECONCILIATION_BODY = 64 * 1024
 _AUTHORITY = re.compile(r"(?:[A-Za-z0-9.]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?")
@@ -73,7 +75,7 @@ class WagerBoundary:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or not any(
             scope["path"] == prefix or scope["path"].startswith(prefix + "/")
-            for prefix in (WAGER_PREFIX, STATISTICS_PREFIX)
+            for prefix in (WAGER_PREFIX, STATISTICS_PREFIX, ANALYST_PREFIX, PREDICTION_PREVIEW_PREFIX)
         ):
             await self.app(scope, receive, send)
             return

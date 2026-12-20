@@ -16,7 +16,7 @@ from app.models.forecast import AnalysisRun, Game, GameAlias, GameRevision, Pred
 from app.models.forecast_budget import BudgetClaim
 from app.models.learning import LearningCase, LearningDay
 from app.models.slots import AnalysisSlot
-from app.services.forecast import daily_auto, protocol
+from app.services.forecast import daily_auto, pregame, protocol
 from app.services.odds.schedule import TEAM_BY_ABBR
 from app.services.wager_games import TEAM_CODE
 
@@ -150,7 +150,7 @@ def _ai_view(slot: AnalysisSlot | None, run: AnalysisRun | None, claim: BudgetCl
     elif claim is not None and claim.state == 'reserved':
         # 预留没有结算时间，无法据此判断“现在仍在调用”。只报告尚无已保存结果。
         state, state_label = 'pending', '尚无结果'
-        message = 'AI 预算已预留，尚无已保存的分析结果；仅规则结论计入统计。'
+        message = '已预留一次 AI 复核，尚无已保存的分析结果；仅规则结论计入统计。'
     elif claim is not None and claim.state in ('timeout', 'failed'):
         if claim.state == 'timeout':
             state, state_label = 'timeout', '超时'
@@ -327,9 +327,12 @@ def _payload(session: Session, day: date) -> dict:
         away_full = TEAM_BY_ABBR.get(revision.away_team, revision.away_team)
         start = _utc(revision.commence_time) if revision.commence_time is not None else None
         analyze_at = start - timedelta(minutes=protocol.PRIMARY) if start is not None else None
+        preview = pregame.latest(session, game_id, revision.revision, start) if start is not None else None
         games.append({
             'source_id': source_id,
             'event_id': first_prediction.event_id if first_prediction is not None else None,
+            'preview': pregame.preview_view(preview) if preview else None,
+            'comparison': (program.snapshot or {}).get('pregame_comparison'),
             'game_id': str(game_id),
             'review': dict(reviews[program.id].facts, extra=reviews[program.id].extra,
                            reflection=reflection) if program.id in reviews else None,

@@ -53,9 +53,14 @@ def import_snapshot(snapshot):
 
 
 def box_metrics(tables, facts):
-    teams = {x['nba_abbrev']: x['team_id'] for x in tables['team_seasons'] if x['is_nba']}
-    home, away = (teams[facts[k]] for k in ('home', 'away'))
-    rows = [r for r in tables['team_game_logs'] if r['game_date'].isoformat() == facts['day']
+    day = date.fromisoformat(facts['day'])
+    year = day.year + (day.month >= 8)
+    teams = [x for x in tables['team_seasons'] if x['is_nba'] and x['season'] == year
+             and x['nba_abbrev'] in (facts['home'], facts['away'])]
+    if len(teams) != 2 or len({x['team_id'] for x in teams}) != 2 or len({x['nba_abbrev'] for x in teams}) != 2:
+        return None
+    home, away = [x['team_id'] for x in sorted(teams, key=lambda x: x['nba_abbrev'] != facts['home'])]
+    rows = [r for r in tables['team_game_logs'] if r['game_date'] == day and r['season'] == year
             and r['game_id'].startswith('002') and {r['team_id'], r['opp_team_id']} == {home, away}]
     if len(rows) != 2 or len({r['game_id'] for r in rows}) != 1 or {r['team_id'] for r in rows} != {home, away}:
         return None
@@ -64,8 +69,19 @@ def box_metrics(tables, facts):
         league_logs._valid_counts(r) and r['fga'] and r['plus_minus'] == r['pts']-other['pts']
         and r['win'] == (r['pts'] > other['pts']) for r, other in zip(rows, reversed(rows))):
         return None
-    return dict(possessions=round(sum(league_logs._possessions(r) for r in rows)/2, 1),
-                efg=[round(100*(r['fgm']+.5*r['fg3m'])/r['fga'], 1) for r in rows])
+    possessions = [league_logs._possessions(r) for r in rows]
+    if min(possessions) <= 0:
+        return None
+    average = sum(possessions) / 2
+    # Postgame observations only. The full-game box includes any overtime.
+    offense = [round(100 * r['pts'] / average, 1) for r in rows]
+    return dict(possessions=round(average, 1), offense=offense, defense=offense[::-1],
+                efg=[round(100*(r['fgm']+.5*r['fg3m'])/r['fga'], 1) for r in rows],
+                turnover_pct=[round(100*r['tov']/average, 1) for r in rows],
+                offensive_rebound_pct=[round(100*r['oreb']/(r['oreb']+opp['dreb']), 1)
+                                       if r['oreb']+opp['dreb'] else None for r,opp in zip(rows, reversed(rows))],
+                opponent_three_pct=[round(100*r['fg3m']/r['fg3a'], 1) if r['fg3a'] else None
+                                    for r in reversed(rows)])
 
 
 def extra(facts, cache):

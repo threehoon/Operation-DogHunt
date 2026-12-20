@@ -114,7 +114,9 @@ def rest(rest_event: dict | None, fetched: dict, missing: list[str]) -> Factor |
         missing.append("赛程与体能（让分）")
         return None
     home, away = rest_event.get("home") or {}, rest_event.get("away") or {}
-    row = Factor(SPREAD, "rest", "赛程与体能", "A", "BALLDONTLIE 赛程", fetched_at=fetched.get("schedule"))
+    from_season = rest_event.get("source") == "season"
+    source = "BALLDONTLIE 整季比分（赛程缺失时补齐休息）" if from_season else "BALLDONTLIE 赛程"
+    row = Factor(SPREAD, "rest", "赛程与体能", "A", source, fetched_at=fetched.get("schedule"))
     if _tired(home) and _rested(away):
         row.points_to, row.note = away.get("team"), f"{home.get('team')} {_tired_text(home)}，{away.get('team')} {_rest_text(away)}"
     elif _tired(away) and _rested(home):
@@ -122,8 +124,10 @@ def rest(rest_event: dict | None, fetched: dict, missing: list[str]) -> Factor |
     else:
         row.note = "没有休息差"
     unmatched = rest_event.get("listed_in_schedule") is False
-    if row.points_to and not unmatched:
+    if row.points_to and not unmatched and not from_season:
         row.is_reason, row.rank = True, RANK_REST
+    if from_season:
+        row.note += "；赛程快照未覆盖本场，由整季比分上一场日期补齐，属条件数据" + ("，只作参照" if row.points_to else "")
     if unmatched:
         row.note += "；赛程里没找到这场对阵，休息数据可能对不上" + ("，只作参照" if row.points_to else "")
     return row
@@ -135,30 +139,33 @@ def _names(players: list[dict]) -> str:
 
 def injury(home: str, away: str, injuries: dict | None, injury_event: dict | None, fetched: dict,
            missing: list[str]) -> Factor | None:
-    """伤病：new_since_last_game 为 true 的 Out 是新伤病，指向对手；false 已在战绩里；null 无法判断。只用于让分。"""
+    """列名变化只能提示轮换风险，不能证明球员实际出场或已完全计入战绩。"""
     if not injuries or injuries.get("status") != "available" or not injury_event:
         missing.append("伤病情况未知（让分、大小分）")
         return None
-    row = Factor(SPREAD, "injury", "伤病与阵容", "A", "DunkAPI 伤病列表（可能滞后于球队官方报告）", fetched_at=fetched.get("injuries"))
+    official = injury_event.get("provider") == "NBA"
+    source = "NBA 本场官方伤病表" if official else "DunkAPI 备用伤病列表（可能滞后于球队官方报告）"
+    row = Factor(SPREAD, "injury", "伤病与阵容", "A", source, fetched_at=fetched.get("injuries"))
     new: dict[str, list[dict]] = {}
     notes = []
     for key, team in (("home", home), ("away", away)):
         side = injury_event.get(key) or {}
         players = side.get("players") or []
         if side.get("listed") is False:
-            notes.append(f"{team} DunkAPI 未列出伤病，不等于确认全员可出场")
+            notes.append(f"{team} 本场尚未交表" if official else f"{team} DunkAPI 未列出伤病，不等于确认全员可出场")
             continue
         fresh = [p for p in players if p.get("status") == "Out" and p.get("new_since_last_game") is True]
         old = [p for p in players if p.get("status") == "Out" and p.get("new_since_last_game") is False]
         unknown = [p for p in players if p.get("status") == "Out" and p.get("new_since_last_game") is None]
-        doubtful = [p for p in players if p.get("status") == "Day-To-Day"]
+        doubtful = [p for p in players if p.get("status") not in ("Out", "Available")]
         if fresh:
             new[team] = fresh
             notes.append(f"{team} 新伤病缺阵：{_names(fresh)}")
         if old:
-            notes.append(f"{team} 已在战绩里的缺阵：{_names(old)}")
+            notes.append(f"{team} 上一场前已列缺阵（实际出场和历史影响未核实）：{_names(old)}")
         if unknown:
-            notes.append(f"{team} 无法确定是否新伤病：{_names(unknown)}")
+            notes.append(f"{team} 缺阵，无法确定是否新伤病：{_names(unknown)}" if official else
+                         f"{team} 无法确定是否新伤病：{_names(unknown)}")
         if doubtful:
             notes.append(f"{team} 出场待定：{_names(doubtful)}")
     if len(new) == 1:

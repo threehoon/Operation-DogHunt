@@ -79,6 +79,7 @@ export function demoBoard(): OddsBoard {
     message: '演示数据',
     events,
     quota: null,
+    extras: null,
   }
   return cached
 }

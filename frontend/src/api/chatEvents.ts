@@ -1,5 +1,5 @@
 // SSE 事件里各种数据的解析与校验：格式不对就丢弃，绝不让半截数据进界面。
-import type { AnalysisCard, ChatResponse } from '@/types/api'
+import type { AnalysisCard, ChatOutlook, ChatResponse } from '@/types/api'
 import type { ToolRun } from '@/components/chat/types'
 
 export function isChatResponse(result: unknown): result is ChatResponse {
@@ -10,6 +10,35 @@ export function isChatResponse(result: unknown): result is ChatResponse {
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function chatOutlook(data: unknown): ChatOutlook | undefined {
+  if (!record(data) || typeof data.event_id !== 'string' || !(data.spread || data.total)) return
+  for (const market of ['spread', 'total']) {
+    const row = data[market]
+    if (row == null) continue
+    const sides = market === 'spread' ? ['home', 'away'] : ['over', 'under']
+    if (!record(row) || !Number.isFinite(row.estimate) || typeof row.basis !== 'string' ||
+      typeof row.reversal !== 'string' || !['高', '中', '低'].includes(String(row.confidence)) ||
+      !['current', 'saved_only', 'unpriced'].includes(String(row.comparison)) ||
+      (row.side === null ? row.line !== null : !sides.includes(String(row.side)) || !Number.isFinite(row.line))) return
+    if (row.confidence_reason != null && typeof row.confidence_reason !== 'string') return
+    const support = row.support
+    if (support != null && (!record(support) || !['高', '中', '低'].includes(String(support.level)) ||
+      typeof support.reason !== 'string' || (support.games != null &&
+      ![support.games, support.season_mae, support.recent_mae].every(Number.isFinite)))) return
+  }
+  const ev = data.evidence
+  if (ev != null && (!record(ev) || !Number.isSafeInteger(ev.games) || !Array.isArray(ev.rows) ||
+    !ev.rows.every(r => strings(r) && r.length === 3) || ![ev.home, ev.away].every(games =>
+      Array.isArray(games) && games.length <= 10 && games.every(g => record(g) &&
+        typeof g.date === 'string' && typeof g.opponent === 'string' &&
+        [g.home, g.overtime, g.back_to_back].every(v => typeof v === 'boolean') &&
+        [g.scored, g.allowed].every(Number.isSafeInteger))))) {
+    const { evidence: _invalid, ...rest } = data
+    return rest as unknown as ChatOutlook
+  }
+  return data as unknown as ChatOutlook
 }
 
 function strings(value: unknown): boolean {

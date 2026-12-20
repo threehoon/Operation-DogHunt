@@ -117,6 +117,8 @@ async function load(focus: boolean) {
   if (signal.aborted) return
   requestAnimationFrame(() => {
     if (signal.aborted) return
+    // 渲染后用户可能已经打开某条判断，不能再把焦点拉回整行。
+    if (report.value && document.activeElement?.closest('.timeline')) return
     if (list.value && bookmark?.path === route.fullPath) {
       const link = document.getElementById(bookmark.id)
       window.scrollTo(0, bookmark.top)

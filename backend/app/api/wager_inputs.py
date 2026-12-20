@@ -121,6 +121,12 @@ class ReconciliationReceipt(BaseModel):
     items: list[ReceiptItem]
 
 
+class WagerStatistics(BaseModel):
+    counted: bool
+    net_counted: bool
+    reasons: list[str]
+
+
 class WagerRecord(BetRecord):
     placed_at: datetime | None
     amount_basis: str | None
@@ -131,6 +137,7 @@ class WagerRecord(BetRecord):
     prediction_id: UUID | None
     reconciliation: ReconciliationEvent | None
     reconciliation_state: Literal["insufficient", "pending", "discrepancy", "confirmed"]
+    statistics: WagerStatistics
     history: list[ReconciliationEvent] = Field(default_factory=list)
 
 

@@ -204,6 +204,10 @@ onMounted(load)
 </template>
 
 <style scoped>
+.records-table { overflow: hidden; }
+.records-table .table-wrap { overflow-x: auto; }
+.table-caption { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 16px; }
+.table-caption > span { font-size: 12px; color: var(--text-3); }
 .pilot-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 16px; }
 .pilot-caption { margin: 4px 0 0; font-size: 12px; color: var(--text-3); }
 .pilot-result { margin-left: 8px; }

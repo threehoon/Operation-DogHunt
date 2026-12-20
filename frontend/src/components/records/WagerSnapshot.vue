@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { cashTime, fieldDisplay, fieldLabel, matchupTime, statusLabel, statusTone, wagerMatch } from './wagerDisplay'
+import { cashTime, fieldDisplay, fieldLabel, matchupTime, signedMoney, statusLabel, statusTone, wagerMatch } from './wagerDisplay'
 import PredictionLink from './PredictionLink.vue'
 import { reconciliationLabel, wagerFields } from '@/types/wagers'
 import type { BetRecord } from '@/types/wagers'
@@ -16,8 +16,16 @@ defineProps<{ row: BetRecord; heading?: string }>()
       <div v-for="field in wagerFields" :key="field" :class="{ notes: field === 'notes' }"><dt>{{ fieldLabel[field] }}</dt><dd :class="{ num: field === 'line' || field === 'odds' || field === 'stake' }">{{ fieldDisplay(field, row[field]) }}</dd></div>
       <div><dt>结算状态</dt><dd><span class="tag" :class="statusTone[row.status]">{{ statusLabel[row.status] }}</span></dd></div>
       <div><dt>核对状态</dt><dd>{{ reconciliationLabel[row.reconciliation_state] }}</dd></div>
+      <div><dt>个人战绩</dt><dd>{{ row.statistics.counted ? '已计入战绩' : '待结算' }}</dd></div>
+      <div>
+        <dt>现金统计</dt>
+        <dd>
+          <span class="tag" :class="row.statistics.net_counted ? 'tag--ok' : 'tag--warn'">{{ row.statistics.net_counted ? '已入账' : '未入账' }}</span>
+          <template v-if="row.statistics.reasons.length"> · {{ row.statistics.reasons.join('、') }}</template>
+        </dd>
+      </div>
       <template v-if="row.reconciliation">
-        <div><dt>实际净额</dt><dd class="num">{{ row.reconciliation.actual_net ?? '—' }} {{ row.currency }}</dd></div>
+        <div><dt>实际净额</dt><dd class="num" :class="{ pos: Number(row.reconciliation.actual_net) > 0, neg: Number(row.reconciliation.actual_net) < 0 }">{{ row.reconciliation.actual_net !== null ? signedMoney(row.reconciliation.actual_net, row.reconciliation.currency || row.currency) : '—' }}</dd></div>
         <div><dt>已确认风险额</dt><dd class="num">{{ row.reconciliation.risk_amount ?? '—' }} {{ row.currency }}</dd></div>
         <div><dt>实际结算时间（北京）</dt><dd class="num">{{ cashTime(row.reconciliation.actual_settled_at) }}</dd></div>
         <div><dt>程序净额 / 差额</dt><dd class="num">{{ row.reconciliation.calculated_net ?? '—' }} / {{ row.reconciliation.difference ?? '—' }}</dd></div>

@@ -60,7 +60,7 @@ class Track:
 
 def _chat_version(run, p):
     # Round number, event IDs and session identity are evidence, not engine versions.
-    versions = {k: v for k, v in run.versions.items() if k not in ('session', 'cards')}
+    versions = {k: v for k, v in run.versions.items() if k not in ('session', 'cards', 'analysis_views', 'analysis_estimates')}
     versions.update(archive=versions.get('archive', 'chat-v1'), model=run.model,
                     algorithm=(run.versions.get('cards') or {}).get(p.event_id))
     return archive._digest(versions), versions
@@ -260,11 +260,38 @@ def _stability(series):
     return record
 
 
+def _simulation(t):
+    # Use the exact frozen selection. Missing or ambiguous prices are never imputed.
+    if not t.directed or not t.run:
+        return None, None
+    p = t.prediction
+    prices = []
+    for event in t.run.snapshot.get('events', []):
+        if event.get('id') != p.event_id:
+            continue
+        name = event.get(p.side + '_team') if t.market == 'spread' else p.side.title()
+        prices.extend(archive._decimal(row.get('price'))
+                      for book in event.get('bookmakers', []) if book.get('key') == p.book
+                      for m in book.get('markets', []) if m.get('key') == t.market + 's'
+                      for row in m.get('outcomes', []) if row.get('selection') == name
+                      and archive._decimal(row.get('point')) == p.line)
+    if len(prices) != 1 or not prices[0] or prices[0] <= 1:
+        return None, None
+    return float(prices[0]), {'win': float(prices[0] - 1), 'loss': -1, 'push': 0}.get(t.verdict)
+
+
+def _returns(samples):
+    units = [s['simulated_units'] for s in samples if s['simulated_units'] is not None]
+    return dict(settled=len(units), net=round(sum(units), 6) if units else None,
+                roi=round(sum(units) / len(units), 8) if units else None)
+
+
 def _sample(t, pair):
     g, slot, p = t.game, t.slot, t.prediction
     verdict = (t.verdict or 'pending') if t.directed else None
     state = t.state
-    return dict(game_id=g.game_id, game_revision=g.revision, game_date=g.game_date, home_team=g.home_team,
+    price, units = _simulation(t)
+    return dict(decimal_price=price, simulated_units=units, game_id=g.game_id, game_revision=g.revision, game_date=g.game_date, home_team=g.home_team,
                 away_team=g.away_team, commence_time=g.commence_time, slot_id=slot.id if slot else None,
                 prediction_id=p.id if p else None, run_id=slot.run_id if slot else t.run.id,
                 locked_at=slot.locked_at if slot else p.locked_at, marked_at=t.marked_at,
@@ -350,6 +377,7 @@ def _group(group, samples):
     return dict(source=group.source, engine=group.engine, phase=group.phase, market=group.market,
                 protocol=group.protocol, version=group.version, versions=group.versions,
                 game_count=len({s['game_id'] for s in samples}), counts=counts, coverage=coverage,
+                simulation=dict(recommend=_returns(recs), lean=_returns(leans)),
                 recommendations=_score(s['verdict'] for s in recs), leans=_score(s['verdict'] for s in leans),
                 calibration=[_bucket(recs, k) for k in ('高', '中', '低', None)], forecast=_accuracy(samples),
                 stability=_summary([s['stability'] for s in samples]), samples=samples)

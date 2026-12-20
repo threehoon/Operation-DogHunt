@@ -19,6 +19,7 @@ type Verdict = 'win' | 'loss' | 'push' | 'pending' | null
 type Values = Partial<Record<Target, number | null>>
 type Side = 'home' | 'away' | 'over' | 'under' | null
 export interface Sample {
+  decimal_price?: number | null; simulated_units?: number | null
   game_id: string; game_revision: number; game_date: string; away_team: string; home_team: string
   commence_time: string; slot_id: string | null; prediction_id: string | null; run_id: string | null
   captured_at: string | null; deadline: string | null; staged_at: string | null; locked_at: string | null
@@ -46,6 +47,7 @@ export interface Group extends Version {
     line_changes: number; followups: number; source_changes: number; first: Score; final: Score
     excluded: number; exclusions: Record<string, number>
   }
+  simulation?: Record<'recommend' | 'lean', { settled: number; net: number | null; roi: number | null }>
   samples: Sample[]
 }
 export interface Evaluation {

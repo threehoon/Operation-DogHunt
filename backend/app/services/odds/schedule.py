@@ -131,7 +131,8 @@ def load_schedule(root: Path | None = None) -> dict | None:
 
 
 def _team_rest(games: list[dict], team: str, day: date) -> dict:
-    played = [g for g in games if team in (g["home"], g["away"]) and g["date"] < day.isoformat()]
+    played = sorted((g for g in games if team in (g["home"], g["away"]) and g["date"] < day.isoformat()),
+                    key=lambda g: g["date"])
     result: dict = {"team": team}
     if played:
         last = played[-1]
@@ -148,24 +149,64 @@ def _team_rest(games: list[dict], team: str, day: date) -> dict:
     return result
 
 
-def rest_context(schedule: dict | None, events: list[OddsEvent]) -> dict:
-    if schedule is None:
+def _season_rest(season: dict | None, event: OddsEvent, day: date) -> dict | None:
+    """赛程快照没有覆盖本场时，用整季常规赛比分里的上一场日期补齐休息天数；缺本场赛程对位核对，只作有条件的数据。"""
+    if not isinstance(season, dict) or not isinstance(season.get("games"), list):
+        return None
+    from app.services.odds.season import season_start_year
+    try:
+        if season.get("season") != season_start_year(day):
+            return None
+        through = date.fromisoformat(season["through"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if through < day - timedelta(days=1):
+        return None
+    games = sorted((g for g in season["games"] if isinstance(g, dict) and isinstance(g.get("date"), str)
+                    and isinstance(g.get("home"), str) and isinstance(g.get("away"), str)),
+                   key=lambda g: (g["date"], g["home"]))
+    return {
+        "status": "available", "us_date": day.isoformat(), "source": "season", "listed_in_schedule": None,
+        "fetched_at": season.get("fetched_at"),
+        "note": "赛程快照没有覆盖本场，休息天数由整季比分里的上一场日期补齐；缺少本场赛程对位核对，属于有条件的数据",
+        "home": _team_rest(games, event.home_team, day),
+        "away": _team_rest(games, event.away_team, day),
+    }
+
+
+def rest_context(schedule: dict | None, events: list[OddsEvent], season: dict | None = None) -> dict:
+    if schedule is None and season is None:
         return {"status": "unavailable", "reason": "没有保存的赛程；需要配置 BALLDONTLIE Key 后再更新一次盘口"}
-    games, covered = schedule["games"], set(schedule["dates"])
-    result: dict = {"status": "available", "provider": schedule.get("provider"), "fetched_at": schedule.get("fetched_at"), "events": {}}
+    games = schedule["games"] if schedule else []
+    covered = set(schedule["dates"]) if schedule else set()
+    entries: dict[str, dict] = {}
+    any_season = False
     for event in events:
         day = us_date(event.commence_time)
         if any((day - timedelta(days=back)).isoformat() not in covered for back in range(LOOKBACK_DAYS + 1)):
-            result["events"][event.id] = {"status": "not_covered", "us_date": day.isoformat()}
+            fallback = _season_rest(season, event, day)
+            if fallback:
+                entries[event.id], any_season = fallback, True
+            else:
+                entries[event.id] = {"status": "not_covered", "us_date": day.isoformat()}
             continue
         listed = any(g["date"] == day.isoformat() and g["home"] == event.home_team and g["away"] == event.away_team for g in games)
-        result["events"][event.id] = {
+        entries[event.id] = {
             "status": "available", "us_date": day.isoformat(), "listed_in_schedule": listed,
             "home": _team_rest(games, event.home_team, day),
             "away": _team_rest(games, event.away_team, day),
         }
+    if schedule is None:
+        if not any_season:
+            return {"status": "unavailable", "reason": "没有保存的赛程，整季比分也没有覆盖本场，休息差无法计算"}
+        result: dict = {"status": "available", "provider": season.get("provider"), "fetched_at": season.get("fetched_at"),
+                        "note": "赛程快照缺失，休息天数由整季比分里的上一场日期补齐；属于有条件的数据", "events": entries}
+        return result
+    result = {"status": "available", "provider": schedule.get("provider"), "fetched_at": schedule.get("fetched_at"), "events": entries}
+    if any_season:
+        result["note"] = "赛程快照没有覆盖部分比赛，这些比赛的休息天数由整季比分里的上一场日期补齐；属于有条件的数据"
     return result
 
 
-def log_refresh(events: list[OddsEvent]) -> None:
-    applog.run_step(logger, "赛程", refresh_schedule, events)
+def log_refresh(events: list[OddsEvent]) -> dict:
+    return applog.run_step(logger, "赛程", refresh_schedule, events)

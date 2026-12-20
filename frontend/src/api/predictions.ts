@@ -60,8 +60,41 @@ export interface PredictionAi {
   markets: { spread: PredictionMarket | null; total: PredictionMarket | null }
 }
 
+export interface PregameMarket {
+  decision: PredictionDecision
+  side: PredictionSide | null
+  line: number | null
+  estimate: number | null
+  quote_at: string | null
+}
+
+export interface PregameJudgment {
+  markets: Record<'spread' | 'total', PregameMarket>
+  injuries: string[]
+}
+
+export interface PregamePreview extends PregameJudgment {
+  at: string
+  odds_at: string | null
+  evidence: string[]
+  missing: string[]
+  disclosures: string[]
+  selection: { event_id: string; bookmaker_key: string } | null
+}
+
+export interface PregameComparison {
+  initial: (PregameJudgment & { at: string }) | null
+  current: PregameJudgment
+  chat: {
+    at: string
+    markets: Partial<Record<'spread' | 'total', Pick<PregameMarket, 'decision' | 'side' | 'line'> & { book: string | null }>>
+  } | null
+}
+
 export interface PredictionGame {
   review?: import('./learning').Review | null
+  preview?: PregamePreview | null
+  comparison?: PregameComparison | null
   source_id: number | string
   event_id: string | null
   game_id: string | null
@@ -149,12 +182,13 @@ export interface PredictionStatus {
     provider: string
     model: string | null
     currency: string
+    limit_mode?: 'calls'
     max_calls: number
-    max_cost: string
+    max_cost: string | null
     used_calls: number
-    used_cost: string
+    used_cost: string | null
     remaining_calls: number
-    remaining_cost: string
+    remaining_cost: string | null
     limit_reached: boolean
     approval_ref_set: boolean
   }
@@ -260,6 +294,36 @@ function isAi(value: unknown): value is PredictionAi {
     && isMarketPair(value.markets)
 }
 
+const isStringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText)
+const isOptionalNumber = (value: unknown): boolean => value === null || isFiniteNumber(value)
+
+function isPregameMarket(value: unknown): boolean {
+  return isObject(value) && isOneOf(DECISIONS, value.decision)
+    && (value.side === null || isOneOf(SIDES, value.side)) && isOptionalNumber(value.line)
+}
+
+function isJudgment(value: unknown): value is PregameJudgment & Fields {
+  return isObject(value) && isStringList(value.injuries) && isObject(value.markets)
+    && ['spread', 'total'].every((key) => {
+      const market = (value.markets as Fields)[key]
+      return isObject(market) && isPregameMarket(market) && isOptionalNumber(market.estimate) && isNullableInstant(market.quote_at)
+    })
+}
+
+function isPregamePreview(value: unknown): value is PregamePreview {
+  return isJudgment(value) && isInstant(value.at) && isNullableInstant(value.odds_at)
+    && isStringList(value.evidence) && isStringList(value.missing) && isStringList(value.disclosures)
+    && (value.selection === null || (isObject(value.selection) && isText(value.selection.event_id) && isText(value.selection.bookmaker_key)))
+}
+
+function isComparison(value: unknown): value is PregameComparison {
+  if (!isObject(value) || !isJudgment(value.current)) return false
+  if (value.initial !== null && (!isJudgment(value.initial) || !isInstant(value.initial.at))) return false
+  if (value.chat === null) return true
+  return isObject(value.chat) && isInstant(value.chat.at) && isObject(value.chat.markets)
+    && Object.values(value.chat.markets).every((row) => isObject(row) && isPregameMarket(row) && isNullableText(row.book))
+}
+
 function isGame(value: unknown): value is PredictionGame {
   if (!isObject(value)) return false
   const source = value.source_id
@@ -270,6 +334,8 @@ function isGame(value: unknown): value is PredictionGame {
     && isOneOf(GAME_STATUSES, value.status) && isText(value.status_label)
     && isNullableText(value.message) && isNullableText(value.reason)
     && isRules(value.rules) && isAi(value.ai)
+    && (value.preview == null || isPregamePreview(value.preview))
+    && (value.comparison == null || isComparison(value.comparison))
     && isNullableInstant(value.generated_at) && isNullableInstant(value.updated_at) && isBool(value.has_eligible)
 }
 
@@ -303,8 +369,10 @@ function isStatus(value: unknown): value is PredictionStatus {
       && isOneOf(REFRESH_SOURCES, refresh.source) && isText(refresh.message)))
     && isObject(model) && isBool(model.enabled) && isNullableText(model.blocked_reason) && isNullableText(model.blocked_message)
     && isText(model.provider) && isNullableText(model.model) && isText(model.currency) && model.currency.length > 0
-    && isCount(model.max_calls) && isDecimal(model.max_cost) && isCount(model.used_calls)
-    && isDecimal(model.used_cost) && isCount(model.remaining_calls) && isDecimal(model.remaining_cost)
+    && isCount(model.max_calls) && isCount(model.used_calls) && isCount(model.remaining_calls)
+    && (model.limit_mode === 'calls'
+      ? model.max_cost === null && model.used_cost === null && model.remaining_cost === null
+      : isDecimal(model.max_cost) && isDecimal(model.used_cost) && isDecimal(model.remaining_cost))
     && isBool(model.limit_reached) && isBool(model.approval_ref_set)
     && isObject(today) && COUNT_KEYS.every((key) => isCount(today[key]))
 }
@@ -333,8 +401,10 @@ async function request<T>(path: string, method: 'GET' | 'POST', check: (value: u
   const timeout = AbortSignal.timeout(method === 'POST' ? 45000 : 15000)
   let response: Response
   try {
+    const headers: Record<string, string> = { Accept: 'application/json' }
+    if (path.startsWith('/preview/')) headers['Content-Type'] = 'application/json'
     response = await fetch(`/api/v1/predictions${path}`, {
-      method, headers: { Accept: 'application/json' }, signal: AbortSignal.any([signal, timeout]), cache: 'no-store', redirect: 'error',
+      method, headers, signal: AbortSignal.any([signal, timeout]), cache: 'no-store', redirect: 'error',
     })
   } catch {
     if (signal.aborted) throw new Error('请求已取消。')
@@ -373,4 +443,8 @@ export function getPredictionHistoryDays(signal: AbortSignal): Promise<Predictio
 
 export function getPredictionHistoryDay(day: string, signal: AbortSignal): Promise<PredictionHistoryReport> {
   return request(`/history?day=${encodeURIComponent(day)}`, 'GET', isHistoryReport, signal)
+}
+
+export function analyzePregame(sourceId: number, day: string, signal: AbortSignal): Promise<PregamePreview> {
+  return request(`/preview/${sourceId}?day=${encodeURIComponent(day)}`, 'POST', isPregamePreview, signal)
 }

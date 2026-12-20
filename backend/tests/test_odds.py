@@ -67,7 +67,8 @@ class OddsTests(unittest.TestCase):
     def test_refresh_success_and_cooldown_make_only_one_request(self):
         with patch.object(board, '_last_attempt', None), patch.object(board.odds_tool, 'load_key', return_value='test'), \
              patch.object(board.odds_tool, 'fetch', return_value=(snapshot()['raw_events'], {'last': '2'})) as fetch, \
-             patch.object(board.odds_tool, 'save_snapshot') as save, patch.object(board, 'start_extras') as extras:
+             patch.object(board.odds_tool, 'save_snapshot') as save, patch.object(board, 'start_extras') as extras, \
+             patch.object(board, 'read_extras', return_value=None):
             result = board.refresh_board()
             extras.assert_called_once_with(result.events)
             self.assertEqual(result.status, 'available')
@@ -88,16 +89,42 @@ class OddsTests(unittest.TestCase):
             extras.assert_not_called()
 
     def test_extras_run_in_background_and_skip_while_busy(self):
-        with patch.object(board.schedule, 'log_refresh') as schedule, patch.object(board.injuries, 'log_refresh') as injuries, \
-             patch.object(board.team_stats, 'log_refresh') as stats, patch.object(board.season, 'log_refresh') as season:
-            with board._extras_lock:
-                self.assertIsNone(board.start_extras([]))
-            board.start_extras(['e']).join(5)
-            schedule.assert_called_once_with(['e'])
-            injuries.assert_called_once_with(['e'])
-            stats.assert_called_once_with()
-            season.assert_called_once_with()
-            self.assertFalse(board._extras_lock.locked())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(board.schedule, 'log_refresh') as schedule, patch.object(board.injuries, 'log_refresh') as injuries, \
+                 patch.object(board.team_stats, 'log_refresh') as stats, patch.object(board.season, 'log_refresh') as season:
+                with board._extras_lock:
+                    self.assertIsNone(board.start_extras([], root=root))
+                board.start_extras(['e'], root=root).join(5)
+                schedule.assert_called_once_with(['e'])
+                injuries.assert_called_once_with(['e'])
+                stats.assert_called_once_with()
+                season.assert_called_once_with()
+                self.assertFalse(board._extras_lock.locked())
+            state = board.read_extras(root)
+            self.assertEqual(state.status, 'ok')
+            self.assertTrue(all(step.status == 'done' for step in state.steps.values()))
+
+    def test_extras_failure_is_persisted_and_readable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outcomes = {
+                'schedule': {'step': '赛程', 'status': 'failed', 'message': '赛程未更新：HTTP 429：超过免费档 5 次/分钟限制，已重试 2 次仍未成功。'},
+                'injuries': {'step': '伤病', 'status': 'done', 'message': '伤病已更新'},
+                'team_stats': {'step': '球队效率', 'status': 'skipped', 'message': '球队效率 10 分钟前已更新，本次跳过'},
+                'season': {'step': '整季比分', 'status': 'done', 'message': '整季比分已更新'},
+            }
+            with patch.object(board.schedule, 'log_refresh', return_value=outcomes['schedule']), \
+                 patch.object(board.injuries, 'log_refresh', return_value=outcomes['injuries']), \
+                 patch.object(board.team_stats, 'log_refresh', return_value=outcomes['team_stats']), \
+                 patch.object(board.season, 'log_refresh', return_value=outcomes['season']):
+                board.start_extras(['e'], root=root).join(5)
+            state = board.read_extras(root)
+            self.assertEqual(state.status, 'partial')
+            self.assertEqual((state.steps['schedule'].status, state.steps['schedule'].message),
+                             ('failed', outcomes['schedule']['message']))
+            self.assertEqual(state.steps['team_stats'].status, 'skipped')
+            self.assertEqual(board.read_extras(root / 'missing'), None)
 
     def test_get_has_no_external_call_and_form_cannot_refresh(self):
         with TestClient(create_app()) as client, patch.object(board.odds_tool, 'fetch') as fetch:
@@ -302,6 +329,22 @@ class ScheduleTests(unittest.TestCase):
         late = dict(record, dates=record["dates"][1:])
         self.assertEqual(self.schedule.rest_context(late, self.events)["events"]["game"]["status"], "not_covered")
         self.assertEqual(self.schedule.rest_context(None, self.events)["status"], "unavailable")
+        season = {"season": 2026, "through": "2026-11-10", "fetched_at": "2026-11-10T12:00:00Z", "games": [
+            {"date": "2026-11-08", "home": "Toronto Raptors", "away": "Miami Heat"},
+            {"date": "2026-11-09", "home": "Boston Celtics", "away": "New York Knicks"},
+            {"date": "2026-11-10", "home": "Chicago Bulls", "away": "Boston Celtics"}]}
+        fallback = self.schedule.rest_context(late, self.events, season)["events"]["game"]
+        self.assertEqual((fallback["status"], fallback["source"], fallback["listed_in_schedule"]), ("available", "season", None))
+        self.assertEqual((fallback["home"]["rest_days"], fallback["away"]["back_to_back"]), (2, True))
+        self.assertIn("有条件的数据", fallback["note"])
+        old = dict(season, through="2026-11-08")
+        self.assertEqual(self.schedule.rest_context(late, self.events, old)["events"]["game"]["status"], "not_covered")
+        wrong = dict(season, season=2025)
+        self.assertEqual(self.schedule.rest_context(late, self.events, wrong)["events"]["game"]["status"], "not_covered")
+        # 赛程整体缺失时也能用整季补齐，状态为 available 并标注来源
+        only_season = self.schedule.rest_context(None, self.events, season)
+        self.assertEqual((only_season["status"], only_season["events"]["game"]["source"]), ("available", "season"))
+        self.assertIn("整季比分", only_season["note"])
 
     def test_refresh_saves_window_and_failures_keep_old_file(self):
         bdl = self.schedule.balldontlie

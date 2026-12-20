@@ -42,6 +42,10 @@ const number = (value: number | null) => value === null ? '—' : value.toFixed(
         <b>{{ targets[k] }} · {{ group.forecast[k].count }} 场</b>平均绝对误差 {{ number(group.forecast[k].mae) }} · 平均偏差 {{ number(group.forecast[k].bias) }}
       </button></div>
       <h4>盘口判断</h4>
+      <template v-if="group.simulation">
+        <p>每条已结算方向模拟投入 1 单位，按锁定赔率计算，走盘退回本金。缺价、待定和无方向不计。</p>
+        <p v-for="(item, kind) in group.simulation" :key="kind">{{ decisions[kind] }} · {{ item.settled }} 条 · 净收益 {{ number(item.net) }} 单位 · ROI {{ percent(item.roi) }}</p>
+      </template>
       <p>标准全场含加时。{{ group.market === 'spread' ? '按所选队净胜分加带符号让分评分；误差按主队净胜分对照。' : '大分用总分减线，小分反向；误差按总分对照。' }}仅对照同场同时点的预测与共识。</p>
       <div class="grid"><button v-for="k in market" :key="k" type="button" aria-haspopup="dialog" @click="emit('inspect', { metric: k })">
         <b>{{ targets[k] }} · {{ group.forecast[k].count }} 场</b>平均绝对误差 {{ number(group.forecast[k].mae) }} · 平均偏差 {{ number(group.forecast[k].bias) }}

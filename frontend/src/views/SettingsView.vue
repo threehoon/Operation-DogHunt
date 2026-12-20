@@ -37,7 +37,7 @@ function restore() { resetPreferences(); notice.value = '已恢复默认显示�
     </section>
     <section class="panel panel-pad backend-rules" aria-labelledby="rules-title"><div class="section-head"><h2 id="rules-title" class="section-title">由后台决定的规则</h2><span class="tag">只读</span></div><dl>
       <div><dt>数据来源与更新</dt><dd>The Odds API；在比赛页手动更新，新取数会消耗供应商额度。</dd></div>
-      <div><dt>模型与等待上限</dt><dd>{{ model.status?.model ?? '未配置' }} · {{ model.status ? `${model.status.timeout_seconds} 秒` : '等待后台状态' }}。模型请求失败后不自动重试。</dd></div>
+      <div><dt>模型与等待上限</dt><dd>{{ model.status?.model ?? '未配置' }} · {{ model.status ? (model.status.analyst_pass ? `单次 ${model.status.timeout_seconds} 秒，后台推演加回答最长 ${model.status.timeout_seconds * 2} 秒` : `${model.status.timeout_seconds} 秒`) : '等待后台状态' }}。模型请求失败后不自动重试。</dd></div>
       <div><dt>调用额度</dt><dd>预算提醒与统一用量管理尚未接入。</dd></div>
       <div><dt>正式记录</dt><dd>预测保存、赛果接入和正式结算尚未实现。演示不会写成真实战绩。</dd></div>
       <div><dt>API 密钥</dt><dd>新增或更换密钥时提交给本机后台。已保存的密钥无法从页面读取。</dd></div>

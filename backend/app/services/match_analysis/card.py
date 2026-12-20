@@ -82,6 +82,7 @@ class Card:
     version: str = CARD_VERSION
     evidence: list[str] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
+    disclosures: list[str] = field(default_factory=list)  # 正文必须披露的数据缺口和拦截事实
 
     def to_dict(self) -> dict:
         return asdict(self)

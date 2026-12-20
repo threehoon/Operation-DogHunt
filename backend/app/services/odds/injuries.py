@@ -1,8 +1,8 @@
-"""伤病快照：更新盘口后在后台从 DunkAPI 取一次全联盟伤病列表（每次 2 credits），聊天时只给相关比赛的两队。
+"""按比赛读 NBA 官方报告。仅有缺口时，允许刷新全联盟备用名单（每次 2 credits）。
 
 DunkAPI 只给当前状态，没有报告时间和短评。本模块拿上一份快照比对，记下每名球员当前状态最早出现在哪份快照
 （listed_since），以及上一份还没列出时的采集时间（listed_after），用来判断是不是该队最后一场之后的新伤病。
-聊天只读本地文件，不访问外部服务。
+历史快照、采集实验与聊天的逐场资料分开保存。
 """
 
 import json
@@ -12,7 +12,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from app.core import applog
-from app.integrations import dunkapi
+from app.core.config import get_settings
+from app.integrations import dunkapi, nba_report
 from app.integrations.odds import PROJECT_ROOT
 from app.schemas.odds import OddsEvent
 from app.services.odds.schedule import EASTERN, TEAM_BY_ABBR
@@ -165,17 +166,22 @@ def _team(record: dict, team: str, last_game: str | None) -> dict:
 
 def injury_context(record: dict | None, events: list[OddsEvent], now: datetime | None = None, form: dict | None = None) -> dict:
     """form 是 team_form 的结果，用来取每队最后一场的日期。"""
+    if record and "official_by_event" in record:
+        return _primary_context(record, events, now or datetime.now(timezone.utc), form)
     if record is None:
-        return {"status": "unavailable", "reason": "没有保存的伤病列表；需要配置 DunkAPI Key 后再更新一次盘口"}
+        return {"status": "unavailable", "reason": "缺少本场有效伤病资料，需核实球队提交状态"}
     stale = (now or datetime.now(timezone.utc)) - _time(record["fetched_at"]) > timedelta(hours=STALE_HOURS)
     form_events = (form or {}).get("events") or {}
     result: dict = {
         "status": "available", "provider": record.get("provider"), "fetched_at": record["fetched_at"],
         "report_date": record.get("report_date"), "stale": stale,
-        "note": ("DunkAPI 伤病报告，没有报告时间和短评；listed 为 false 表示未列出该队伤病，不等于确认全员可出场；"
+        "note": ("DunkAPI 备用名单，不代表本场官方确认，没有报告时间和短评；listed 为 false 表示未列出该队伤病，不等于确认全员可出场；"
+                 "listed_since 是本地首次看到该球员出现在伤病名单的采集时间，不是受伤发生时间；"
                  "new_since_last_game 由服务端按本地快照判断，null 表示无法判断"),
         "events": {},
     }
+    if record.get("fallback_only"):
+        result["fallback_only"] = True
     for event in events:
         sides = form_events.get(event.id) or {}
         result["events"][event.id] = {
@@ -185,5 +191,123 @@ def injury_context(record: dict | None, events: list[OddsEvent], now: datetime |
     return result
 
 
-def log_refresh(events: list[OddsEvent]) -> None:
-    applog.run_step(logger, "伤病", refresh_injuries, events)
+def log_refresh(events: list[OddsEvent]) -> dict:
+    return applog.run_step(logger, "伤病", refresh_sources, events)
+
+
+def complete(report: dict) -> bool:
+    teams = report.get("teams") or {}
+    return len(teams) == 2 and all(t.get("submitted") for t in teams.values())
+
+
+def current(report: dict, event: OddsEvent, now: datetime) -> bool:
+    """场次、日期、时效、采集时间均须匹配。旧场次只在原始历史记录中使用。"""
+    try:
+        tip = _time(event.commence_time)
+        published = _time(report["published_at"])
+        captured = _time(report["fetched_at"])
+        home, away = event.home_team, event.away_team
+        return (report["status"] == "matched" and published <= captured <= now < tip
+                and now - published <= timedelta(hours=STALE_HOURS)
+                and report["game_date"] == tip.astimezone(nba_report.ET).date().isoformat()
+                and report["matchup"] == nba_report.CODES[away] + "@" + nba_report.CODES[home]
+                and set(report["teams"]) == {home, away}
+                and all(isinstance(t["submitted"], bool) and isinstance(t["players"], list)
+                        and t["submitted"] == bool(t["players"])
+                        and all(p["status"] in nba_report.STATES and p["player"] for p in t["players"])
+                        for t in report["teams"].values()))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def load_reports(events: list[OddsEvent], now: datetime, root: Path | None = None) -> dict:
+    results = {}
+    for path in sorted(((root or INJURY_ROOT) / "official").glob("*.json"), reverse=True)[:48]:
+        try:
+            if path.name[:15] < (now - timedelta(hours=STALE_HOURS)).strftime("%Y%m%dT%H%M%S"):
+                break
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            for event in events:
+                report = saved.get(event.id)
+                if current(report, event, now) and (event.id not in results or
+                        _time(report["published_at"]) > _time(results[event.id]["published_at"])):
+                    results[event.id] = report
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return results
+
+
+def refresh_sources(events: list[OddsEvent], root: Path | None = None) -> str:
+    now = datetime.now(timezone.utc)
+    eligible = [e for e in events if now < _time(e.commence_time) <= now + timedelta(hours=36)]
+    if not eligible:
+        return "没有 36 小时内的赛前比赛，跳过伤病"
+    reports = load_reports(eligible, now, root)
+    try:
+        batch = nba_report.fetch_many([e.model_dump() for e in eligible], now)
+        saved = {e.id: r for e, r in zip(eligible, batch) if current(r, e, datetime.now(timezone.utc))
+                 and (e.id not in reports or _time(r["published_at"]) >= _time(reports[e.id]["published_at"]))}
+        if saved:
+            folder = (root or INJURY_ROOT) / "official"
+            folder.mkdir(parents=True, exist_ok=True)
+            with (folder / f"{now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex}.json").open("x", encoding="utf-8") as f:
+                json.dump(saved, f, ensure_ascii=False)
+            reports.update(saved)
+    except Exception as exc:
+        logger.warning("官方伤病批次读取或保存异常 %s", type(exc).__name__)
+    missing = [e for e in eligible if not complete(reports.get(e.id, {}))]
+    message = f"NBA 官方表匹配 {len(reports)}/{len(eligible)} 场，双方已提交 {len(eligible)-len(missing)} 场"
+    if not missing:
+        return message
+    if not get_settings().injury_fallback:
+        return message + "，备用关闭，缺口待核"
+    return message + "。备用：" + refresh_injuries(missing, root)
+
+
+def primary_record(reports: dict, backup: dict | None) -> dict | None:
+    if not reports:
+        return dict(backup, fallback_only=True) if backup else None
+    teams = dict((backup or {}).get("teams", {}))
+    for report in reports.values():
+        for name, team in report["teams"].items():
+            if team["submitted"]:
+                teams[name] = team["players"]
+    return dict(official_by_event=reports, backup=backup, teams=teams)
+
+
+def _primary_context(record: dict, events: list[OddsEvent], now: datetime, form: dict | None) -> dict:
+    backup = injury_context(record["backup"], events, now, form)
+    if backup.get("stale") or (backup.get("fetched_at") and _time(backup["fetched_at"]) > now):
+        backup = {}
+    rows, stamps, used = {}, [], []
+    reports = record["official_by_event"]
+    for event in events:
+        base = (backup.get("events") or {}).get(event.id)
+        report = reports.get(event.id)
+        if not current(report, event, now):
+            if base:
+                rows[event.id] = dict(base, provider=PROVIDER, fetched_at=backup["fetched_at"])
+                used.append(event.id)
+                stamps.append(backup["fetched_at"])
+            continue
+        entry = dict(provider="NBA", fetched_at=report["published_at"], game_date=report["game_date"])
+        stamps.append(report["published_at"])
+        for side in ("home", "away"):
+            name = getattr(event, side + "_team")
+            team = report["teams"][name]
+            last = (((form or {}).get("events") or {}).get(event.id) or {}).get(side) or {}
+            entry[side] = dict(team=name, listed=team["submitted"], submitted=team["submitted"],
+                               last_game=last.get("last_game"), players=[
+                                   dict(p, injury=p.get("reason"), new_since_last_game=None)
+                                   for p in team["players"]])
+            if not team["submitted"] and base and base[side].get("players"):
+                # 绝不让备用名单进入本场已提交球员、出场方向或伤病原因的计算。
+                entry[side]["backup"] = dict(provider=PROVIDER, fetched_at=backup["fetched_at"],
+                                             players=base[side]["players"])
+                used.append(event.id)
+        rows[event.id] = entry
+    if not stamps:
+        return {"status": "unavailable", "reason": "本场没有有效的赛前伤病表"}
+    return dict(status="available", provider="NBA" if not used else "NBA + backup",
+                fetched_at=min(stamps, key=_time), stale=False, events=rows, backup_events=sorted(set(used)),
+                note="逐场看 provider。submitted=false 表示未交表。backup 及 DunkAPI 仅供补查，不可确认本场状态。")

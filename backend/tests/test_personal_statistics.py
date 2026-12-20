@@ -80,7 +80,11 @@ class PersonalStatisticsTests(unittest.TestCase):
                           entry(4, at=None), entry(5, "pending", None, None, confirmed=False, at=None),
                           entry(6, "loss", None, None, at=None, confirmed=False)])
         report = stats.overview(Period())
-        self.assertEqual(report.summary.wins, 3)
+        s = report.summary
+        self.assertEqual((s.wins, s.losses, s.hit_rate, s.fallback_count), (4, 1, 0.8, 2))
+        self.assertEqual((s.confirmed_net, s.confirmed_net_count), ("100.00", 1))
+        self.assertEqual([(r.id.int, r.numerator) for r in self.drill("confirmed_net", inclusion="included").items],
+                         [(4, "100.00")])
         self.assertIsNone(report.summary.net)
         self.assertEqual((report.pending.missing_date_count, report.pending.missing_currency_count,
                           report.pending.missing_net_count), (1, 2, 1))
@@ -92,6 +96,25 @@ class PersonalStatisticsTests(unittest.TestCase):
             self.assertIsNone(page.scope.start)
         self.assertEqual(report.pending.unknown_count, 1)
         self.assertIsNone(report.pending.risk)
+
+    def test_fallback_dates_filter_results_but_never_create_cash_or_streaks(self):
+        self.rows.extend([entry(1, at=None), entry(2, "loss", None, None, at=None, confirmed=False),
+                          entry(3, "pending", None, None, at=None, confirmed=False)])
+        self.rows[1].wager.commence_time = AT
+        self.rows[2].wager.game_date = date.min
+        report = stats.overview(Period(preset="all"))
+        self.assertEqual((report.scope.start, report.scope.to), (date(2026, 12, 11), TODAY))
+        self.assertEqual((report.today.count, report.today.losses, report.today.confirmed_net), (1, 1, None))
+        self.assertEqual(self.drill("hit_rate", preset="yesterday", inclusion="included").total, 0)
+        self.assertEqual([(r.date_source, r.stat_date) for r in self.drill("records").items],
+                         [("game", report.scope.start), ("commence", TODAY), (None, None)])
+        self.assertTrue(all(p.count == 0 and p.net is None for p in report.series))
+        self.assertEqual((report.streak.current, report.summary.roi, report.drawdown.amount), (None, None, None))
+
+    def test_earliest_manual_game_day_does_not_underflow_utc(self):
+        self.rows.append(entry(1, at=None))
+        self.rows[0].wager.game_date = date.min
+        self.assertEqual(stats.overview(Period(preset="all")).scope.start, date.min)
 
     def test_intraday_drawdown_recovery_natural_days_and_streak(self):
         self.rows.extend([entry(1, "loss", "-2", at=AT - timedelta(microseconds=1)),
@@ -129,6 +152,31 @@ class PersonalStatisticsTests(unittest.TestCase):
         with self.assertRaises(WagerError) as error:
             self.drill("net", version=page.version)
         self.assertEqual(error.exception.status, 409)
+
+    def test_inclusion_reasons_single_source(self):
+        cases = [
+            dict(status="win", confirmed=False, at=None, net=None, risk=None, currency="CNY"),
+            dict(status="pending", confirmed=False, at=None, net=None, risk=None, currency="CNY"),
+            dict(status="win", confirmed=True, at=None, net=Decimal("10"), risk=Decimal("10"), currency="CNY"),
+            dict(status="win", confirmed=True, at=AT, net=None, risk=Decimal("10"), currency="CNY"),
+            dict(status="win", confirmed=True, at=AT, net=Decimal("10"), risk=Decimal("10"), currency="USD"),
+            dict(status="void", confirmed=True, at=AT, net=Decimal("0"), risk=None, currency="CNY"),
+            dict(status="push", confirmed=True, at=AT, net=Decimal("0"), risk=Decimal("10"), currency="CNY"),
+        ]
+        for case in cases:
+            row = Wager(id=UUID(int=1), status=case["status"], revision=2, game_date=date(2026, 12, 11),
+                        home_team="BOS", away_team="SAS", currency=case["currency"], market_type="spread", settled_at=AT)
+            item = stats.Entry(row, case["confirmed"], case["at"], case["net"], case["risk"], case["currency"])
+            for metric in ("records", "confirmed_net", "net", "hit_rate", "roi", "risk"):
+                self.assertEqual(item.reasons(metric), stats.inclusion_reasons(metric, **{
+                    key: case[key] for key in ("status", "confirmed", "at", "net", "risk", "currency")}))
+        common = dict(status="win", confirmed=True, at=None, net=Decimal("10"), risk=Decimal("10"), currency="CNY")
+        self.assertEqual(stats.inclusion_reasons("records", **common), [])
+        self.assertEqual(stats.inclusion_reasons("confirmed_net", **common), [])
+        self.assertEqual(stats.inclusion_reasons("net", **common), ["缺少实际结算时间"])
+        dated = {**common, "at": AT}
+        self.assertEqual(stats.inclusion_reasons("records", **dated), [])
+        self.assertEqual(stats.inclusion_reasons("net", **dated), [])
 
     def test_body_ceiling_for_batch_only(self):
         http = TestClient(create_app(), base_url="http://127.0.0.1:8016", client=("127.0.0.1", 12345))

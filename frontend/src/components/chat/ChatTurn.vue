@@ -1,15 +1,34 @@
 <script setup lang="ts">
-// 聊天记录里的一条发言：用户的问题靠右，助手的回答按 Markdown 排版（上方先放服务端的分析卡）并附带模型、耗时和用量；两边都能一键复制。
+// 单场预测先给结果卡，原回答可展开。其他回答直接显示正文。
 import { computed, h, ref, type FunctionalComponent } from 'vue'
-import AnalysisCards from './AnalysisCards.vue'
+import ResultCard from './ResultCard.vue'
 import PredictionLink from '@/components/records/PredictionLink.vue'
 import ToolTrace from './ToolTrace.vue'
+import { withoutDecisionLines } from './decisions'
 import { blocks } from './markdown'
 import { SELECTION_MARK, type ToolRun, type Turn } from './types'
 
 const props = defineProps<{ turn: Turn; /** 回答还在逐段生成，不能复制。 */ streaming?: boolean; /** 生成过程中实时收到的工具调用；完成后改用 turn.meta.tools 里的记录。 */ tools?: ToolRun[] }>()
 
 const toolRuns = computed<ToolRun[]>(() => props.tools?.length ? props.tools : props.turn.meta?.tools ?? [])
+
+const compact = computed(() => {
+  const { analysis, outlook } = props.turn
+  return !props.streaming && analysis?.length === 1 && analysis[0].version === 'match_analysis_v2'
+    && analysis[0].event_id === outlook?.event_id
+})
+
+// 仅当结果卡收到本场主判时去掉相应格式行。末行记录由后端归档。
+const visible = computed(() => {
+  const { content, role, outlook, analysis } = props.turn
+  if (role !== 'assistant') return content
+  const text = withoutDecisionLines(content)
+  if (!outlook || !analysis?.some(card => card.event_id === outlook.event_id)) return text
+  return text.split('\n').filter(line => {
+    const row = line.replaceAll('**', '').trim().replace(/^[-*•]\s+/, '')
+    return !(outlook.spread && /^分差主判\s*[:：]/.test(row) || outlook.total && /^总分主判\s*[:：]/.test(row))
+  }).join('\n').trimEnd()
+})
 
 const parts = computed(() => {
   const split = props.turn.role === 'user' ? props.turn.content.indexOf(SELECTION_MARK) : -1
@@ -21,10 +40,10 @@ Markdown.props = ['text']
 
 const copied = ref(false)
 let copyTimer = 0
-// 用户发言只复制自己写的问题，不带选场标签；助手回答复制完整 Markdown 原文。
+// 用户发言只复制自己写的问题，不带选场标签；助手回答复制正文，不带末尾机器记录行。
 async function copy(): Promise<void> {
   try {
-    await navigator.clipboard.writeText(props.turn.role === 'user' ? parts.value.text : props.turn.content)
+    await navigator.clipboard.writeText(props.turn.role === 'user' ? parts.value.text : visible.value)
     copied.value = true
     window.clearTimeout(copyTimer)
     copyTimer = window.setTimeout(() => {
@@ -54,12 +73,20 @@ async function copy(): Promise<void> {
           {{ turn.meta.model }} · <template v-if="turn.meta.elapsedMs != null">服务端 {{ (turn.meta.elapsedMs / 1000).toFixed(1) }} 秒<template v-if="turn.meta.firstTokenMs != null">（首字 {{ (turn.meta.firstTokenMs / 1000).toFixed(1) }} 秒）</template></template><template v-else>{{ turn.meta.seconds.toFixed(1) }} 秒</template><template v-if="turn.meta.tools?.length"> · {{ turn.meta.tools.length }} 次工具</template><template v-if="turn.meta.rounds"> · {{ turn.meta.rounds }} 轮</template><template v-if="turn.meta.usage"> · 输入 {{ turn.meta.usage.input_tokens }} / 输出 {{ turn.meta.usage.output_tokens }} tokens</template>
         </span>
         <span v-if="streaming" class="turn-meta turn-live">生成中…</span>
-        <button v-else type="button" class="btn btn--sm btn--quiet turn-copy" @click="copy">{{ copied ? '已复制' : '复制' }}</button>
+        <button v-else type="button" class="btn btn--sm btn--quiet turn-copy" :title="compact ? '复制原回答' : undefined"
+          @click="copy">{{ copied ? '已复制' : '复制' }}</button>
       </header>
-      <ToolTrace v-if="toolRuns.length" :tools="toolRuns" />
-      <AnalysisCards v-if="turn.analysis?.length" :cards="turn.analysis" />
-      <Markdown v-if="turn.content" :text="turn.content" />
-      <PredictionLink v-if="!streaming && turn.meta?.requestId" :key="turn.meta.requestId" :request-id="turn.meta.requestId" />
+      <ToolTrace v-if="!compact && toolRuns.length" :tools="toolRuns" />
+      <ResultCard v-if="turn.analysis?.length" :cards="turn.analysis" :outlook="turn.outlook" :streaming="streaming"
+        :compact="compact" :content="turn.content" :request-id="streaming ? null : turn.meta?.requestId">
+        <template v-if="compact" #details>
+          <ToolTrace v-if="toolRuns.length" :tools="toolRuns" />
+          <Markdown v-if="visible" :text="visible" />
+          <PredictionLink v-if="turn.meta?.requestId" :key="turn.meta.requestId" :request-id="turn.meta.requestId" />
+        </template>
+      </ResultCard>
+      <Markdown v-if="!compact && visible" :text="visible" />
+      <PredictionLink v-if="!compact && !streaming && turn.meta?.requestId" :key="turn.meta.requestId" :request-id="turn.meta.requestId" />
     </template>
   </article>
 </template>

@@ -25,6 +25,45 @@ def snapshot():
 
 
 class PublicDecisionTests(unittest.TestCase):
+    def test_formatted_decision_is_versioned_and_still_bound_to_one_quote(self):
+        text = '正文\n- **最终让分：观望 ，倾向马刺 ＋ 3.5**\n• 最终大小分：倾向大 220.5'
+        self.assertEqual(public_decisions(snapshot(), text, version='explicit-lines-v4'), [])
+        self.assertEqual([j['side'] for j in public_decisions(snapshot(), text)], ['away', 'over'])
+        self.assertEqual(public_decisions(snapshot(), text + '\n撤回以上判断'), [])
+        self.assertEqual(public_decisions(snapshot(), text + '\n最终让分：观望')[0]['market'], 'total')
+        self.assertEqual(public_decisions(snapshot(), text.replace('3.5', '4.5'))[0]['market'], 'total')
+
+    def test_unselected_single_game_uses_only_its_market_card_book(self):
+        data = snapshot()
+        del data['selection']
+        data['analysis'] = {'ev': {'spread': {'book': 'alpha'}, 'total': {'book': 'other'}}}
+        text = '最终让分：倾向马刺 +3.5\n最终大小分：倾向大 220.5'
+        self.assertEqual(public_decisions(data, text, version='explicit-lines-v4'), [])
+        item, = public_decisions(data, text)
+        self.assertEqual((item['market'], item['book']), ('spread', 'alpha'))
+        data['events'] *= 2
+        self.assertEqual(public_decisions(data, text), [])
+
+    def test_explicit_sports_questions(self):
+        for q in ('帮我查一下首发，再看这场谁更占优', '这场比赛怎么看', '大小分看哪边',
+                  '赛季和近期应该相信哪个？直接说你怎么看。', '只看大小分，哪个走势更可信？', '按这场情况，你会选哪边？'):
+            self.assertEqual(classify_turn(q, followup=False), 'analysis')
+            self.assertEqual(classify_turn(q, followup=True), 'update')
+        self.assertEqual(classify_turn('如果首发缺阵，这场怎么看', followup=False), 'hypothetical')
+        self.assertEqual(classify_turn('只解释为什么这场看好谁', followup=True), 'explanation')
+
+    def test_market_headings_are_not_duplicate_decisions(self):
+        headings = "**让分：76 人赢球和赢够 8 分，是两回事。**\n**大小分：223.5 正好落在两种得分走势之间。**\n"
+        text = headings + "\n最终让分：观望\n最终大小分：观望"
+        self.assertEqual(public_decisions(snapshot(), text, version='explicit-lines-v3'), [])
+        self.assertEqual([(r['market'], r['decision']) for r in public_decisions(snapshot(), text)],
+                         [('spread', 'pass'), ('total', 'pass')])
+        self.assertEqual(public_decisions(snapshot(), headings), [])
+        self.assertEqual(public_decisions(snapshot(), headings + '最终让分：倾向马刺 +3.5')[0]['side'], 'away')
+        for earlier in ('让分：推荐客队 +3.5', '让分：观望', '最终让分：倾向马刺 +3.5',
+                        '让分：主队 -3.5', '让分：看好主队'):
+            self.assertEqual(public_decisions(snapshot(), earlier + '\n最终让分：倾向马刺 +3.5'), [])
+
     def test_explicit_model_decision_has_its_own_quote_and_evidence(self):
         text = '**让分**：推荐马刺 +3.5，把握：中。\n大小分：观望，倾向小 220.5'
         spread, total = public_decisions(snapshot(), text)
@@ -53,6 +92,26 @@ class PublicDecisionTests(unittest.TestCase):
 
 
 class ProjectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_knowledge_change_separates_versions_without_private_material(self):
+        from app.services.forecast import archive, evaluation
+        from types import SimpleNamespace
+        summary = dict(analyst_prompt='chat_analyst_v4', analyst_prompt_locked=True,
+                       analyst=dict(enabled=True, web={'query': 'private'}))
+        versions = []
+        for digest in ('abcdef123456', '123456abcdef', 'private'):
+            summary['knowledge'] = dict(sha256=digest, text='private')
+            with patch.object(archive, 'archive_chat') as save:
+                await store_turn(request_id='turn', payload=snapshot(), summary=summary,
+                                 started_at='2026-12-11T17:00Z', ended_at='2026-12-11T17:01Z', outcome='done',
+                                 model='offline', reply='最终让分：观望', kind='analysis')
+            fields = save.call_args.kwargs.copy()
+            fields.pop('keep_conflicts')
+            run = archive._run(**fields)
+            self.assertNotIn('private', str(run.versions))
+            self.assertEqual(run.versions['analyst_prompt'], 'chat_analyst_v4')
+            versions.append(evaluation._chat_version(run, SimpleNamespace(event_id='ev'))[0])
+        self.assertEqual(len(set(versions)), 3)
+
     def test_only_new_decisions_are_candidates(self):
         for question, expected in [('按选中的平台，分析这场的让分和大小分', 'analysis'), ('请重新判断', 'update'),
                                    ('深度分析', 'deep'), ('解释为什么推荐客队', 'explanation'),

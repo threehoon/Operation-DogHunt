@@ -1,11 +1,30 @@
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
-// 只在本次打开的网站中保留选择；报价始终由后端读取最新快照。
-export const oddsSelection = ref<{
-  event_id: string
-  bookmaker_key: string
-  label: string
-} | null>(null)
+export type Selection = { event_id: string; bookmaker_key: string; label: string }
+const key = 'doghunt:selection:v1'
 
-// 在演示盘口上点了“交给 AI 分析”：真实后端不认识演示比赛，聊天页改为展示一段示例对话。
+export function validSelection(value: unknown): value is Selection {
+  if (!value || typeof value !== 'object') return false
+  return ['event_id', 'bookmaker_key', 'label'].every(field => {
+    const text = (value as Record<string, unknown>)[field]
+    return typeof text === 'string' && !!text.trim() && text.length <= (field === 'label' ? 600 : 200)
+  })
+}
+
+function read(): Selection | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(key) ?? 'null')
+    return validSelection(value) ? value : null
+  } catch { return null }
+}
+
+// 仅记本标签页的选择，不缓存报价。
+export const oddsSelection = ref<Selection | null>(read())
+watch(oddsSelection, value => {
+  try {
+    if (value) sessionStorage.setItem(key, JSON.stringify(value))
+    else sessionStorage.removeItem(key)
+  } catch { /* 禁用存储时仍可在当前页选场。 */ }
+}, { flush: 'sync' })
+
 export const sampleChatRequested = ref(false)

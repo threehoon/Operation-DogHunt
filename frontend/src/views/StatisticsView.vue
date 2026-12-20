@@ -35,7 +35,7 @@ const tabs = [
   { key: 'review', label: '比赛复盘' },
   { key: 'evolution', label: '系统进化' },
 ]
-const active = computed(() => tabs.find(tab => tab.key === route.query.tab)?.key ?? 'overview')
+const active = computed(() => route.query.tab === 'analyst' ? 'evolution' : tabs.find(tab => tab.key === route.query.tab)?.key ?? 'overview')
 function tabQuery(tab: string) {
   if (tab === active.value) return { ...route.query, demo: undefined }
   const { from, to, preset, market } = route.query

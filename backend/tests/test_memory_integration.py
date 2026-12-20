@@ -25,6 +25,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
 from sqlalchemy import Column, Integer, MetaData, Table, create_engine, insert, select, text
 from sqlalchemy.engine import make_url
@@ -47,7 +48,7 @@ from test_memory_store import schema_drift
 
 ENABLED = os.environ.get("DOGHUNT_TEST_INTEGRATION") == "1"
 TEST_DB_NAME = os.environ.get("DOGHUNT_TEST_DB_NAME", "doghunt_test")
-HEAD = "0013"
+HEAD = ScriptDirectory(str(BACKEND_ROOT / "migrations")).get_current_head()
 MEMORY_TABLES = {"memory_parents", "memory_children", "memory_usage", "memory_events", "memory_extractions"}
 
 

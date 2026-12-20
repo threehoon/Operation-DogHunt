@@ -4,7 +4,9 @@ import { computed, ref } from 'vue'
 import { analysisCards } from '@/api/chatEvents'
 import AnalysisCards from '@/components/chat/AnalysisCards.vue'
 
-const props = defineProps<{ archive: Record<string, unknown> }>()
+const props = defineProps<{ archive: Record<string, unknown>; traceId: string }>()
+// 只能查这一轮的归档。编号缺失或不一致时保留原卡，不能靠事件编号猜测。
+const requestId = computed(() => props.archive.trace_id === props.traceId ? props.traceId : null)
 const showInstructions = ref(false)
 
 const OUTCOME: Record<string, string> = { done: '完成', error: '出错', disconnected: '网页中途断开' }
@@ -67,7 +69,7 @@ const selection = computed(() => (props.archive.selection ? JSON.stringify(props
         分析卡（{{ cards.length }} 场，服务端在模型之前算好）
         <button type="button" class="btn btn--sm btn--quiet" :aria-expanded="showCardsJson" @click="showCardsJson = !showCardsJson">{{ showCardsJson ? '收起原始数据' : '原始数据' }}</button>
       </h3>
-      <AnalysisCards :cards="cards" />
+      <AnalysisCards :cards="cards" :request-id="requestId" />
       <pre v-if="showCardsJson" class="block block--tall mono">{{ cardsJson }}</pre>
     </section>
 

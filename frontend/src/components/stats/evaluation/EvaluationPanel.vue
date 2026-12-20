@@ -6,6 +6,7 @@ let bookmark: { path: string; mode?: string; key: string; drill: Drill; top: num
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { chat, daily, decisionOptions, getEvaluation, type EvalQuery, type Evaluation, type Group, type Phase } from '@/api/evaluation'
+import { downloadCsv, evaluationCsv } from '@/components/records/csv'
 import { cashTime } from '@/components/records/wagerDisplay'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { readFilter, scopeText } from '../personal'
@@ -81,6 +82,8 @@ watch(() => props.refresh, () => { void load() })
   <section class="evaluation" :class="{ 'panel panel-pad': !mode }" :aria-busy="loading">
     <header>
       <h2 ref="heading" class="section-title" tabindex="-1">{{ !mode ? 'AI 战绩' : query.source === 'chat' ? '聊天最终判断' : 'AI 自主正式判断' }} · 美东比赛日 <small v-if="report">{{ scopeText(report.scope) }}</small></h2>
+      <button v-if="!mode && report" type="button" class="btn" :disabled="loading || !!error || !report.groups.some(g => g.samples.length)"
+        @click="downloadCsv('DogHunt-预测明细.csv', evaluationCsv(report))">导出筛选结果 CSV</button>
       <button v-if="!mode" type="button" class="btn" :disabled="loading" @click="load">刷新 AI 战绩</button>
       <RouterLink v-else class="link" :to="{ query: { tab: 'ai', ...query } }">查看 AI 战绩 ↗</RouterLink>
     </header>

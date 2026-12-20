@@ -184,7 +184,7 @@ async function submit() {
           <div><dt>初始余额</dt><dd>{{ yuan(report.initial_balance, false) }}</dd></div>
           <div><dt>累计转入</dt><dd>{{ yuan(ledger.deposits, false) }}</dd></div>
           <div><dt>累计转出</dt><dd>{{ yuan(ledger.withdrawals, false) }}</dd></div>
-          <div><dt>已核对净额</dt><dd>{{ yuan(ledger.net) }}</dd></div>
+          <div><dt>现金入账净额</dt><dd>{{ yuan(ledger.net) }}</dd></div>
           <div><dt>余额</dt><dd>{{ yuan(ledger.balance, false) }}</dd></div>
           <div><dt>已知待结算占用</dt><dd>{{ yuan(ledger.pending_risk, false) }}</dd></div>
           <div><dt>可用余额</dt><dd>{{ yuan(ledger.available, false) }}</dd></div>
@@ -215,7 +215,7 @@ async function submit() {
           <label>单场成交笔数占比（%）<input v-model.trim="draft.share" name="game_share" inputmode="decimal" class="input num" /></label>
         </template>
         <template v-else-if="action === 'enable'">
-          <legend>初始余额会加上全部历史已核对净额。开启后初始余额固定，不能修改。</legend>
+          <legend>初始余额会加上全部历史现金入账净额。开启后初始余额固定，不能修改。</legend>
           <label v-if="report.initial_balance === null">初始余额（元，必填，可为 0）<input v-model.trim="draft.amount" name="initial_balance" required inputmode="decimal" class="input num" /></label>
           <p v-else>沿用初始余额 {{ yuan(report.initial_balance, false) }} 和全部转账记录。</p>
         </template>

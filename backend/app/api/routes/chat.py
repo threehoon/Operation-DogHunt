@@ -12,6 +12,7 @@ from app.integrations.llm import ModelError
 from app.schemas.chat import ChatRequest, ChatResponse, ModelStatus
 from app.services.chat import usage as chat_usage
 from app.services.chat.service import chat, prepare_stream
+from app.services.chat.outlook import AnalysisResponse
 
 router = APIRouter(tags=["chat"])
 logger = logging.getLogger(__name__)
@@ -39,7 +40,8 @@ def _rejected(error: ModelError) -> HTTPException:
 @router.get("/model", response_model=ModelStatus)
 async def model_status(settings: Annotated[Settings, Depends(effective_chat_settings)]) -> ModelStatus:
     # 仅检查配置是否齐全，不请求中转站、不消耗额度，也不返回认证信息。
-    return ModelStatus(configured=settings.model_configured, model=settings.model_name or None, timeout_seconds=settings.model_timeout_seconds)
+    return ModelStatus(configured=settings.model_configured, model=settings.model_name or None,
+                       timeout_seconds=settings.model_timeout_seconds, analyst_pass=settings.chat_analyst_pass)
 
 
 @router.get("/chat/usage")
@@ -55,7 +57,7 @@ async def chat_usage_report(response: Response, settings: Annotated[Settings, De
                             headers={"Cache-Control": "no-store"}) from None
 
 
-@router.post("/chat", response_model=ChatResponse)
+@router.post("/chat", response_model=AnalysisResponse)
 async def send_chat(request: ChatRequest, settings: Annotated[Settings, Depends(effective_chat_settings)], http: Request) -> ChatResponse:
     try:
         jobs = getattr(http.app.state, "memory_jobs", None)

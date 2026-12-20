@@ -40,6 +40,32 @@ def _close_old(session, revision, untimed):
             row.state, row.reason = 'superseded', reason
 
 
+def _reuse_daily_tracks(session, key, versions, existing, at, model_offsets):
+    # 同一配置升级为按次授权时只替换未冻结、未过期且原先停用 AI 的主档。
+    # 旧停用记录不可修改，旧程序待办标为已替代，避免之后算作漏采。
+    if versions.get('collector') != 'forecast-daily-v1':
+        return
+    enabled = versions.get('limit_mode') == 'calls'
+    alternate = dict(versions)
+    if enabled:
+        alternate.pop('limit_mode')
+    else:
+        alternate['limit_mode'] = 'calls'
+    other_key = dict(key, version_hash=_digest(alternate))
+    other = {(r.offset_minutes, r.engine): r for r in session.scalars(
+        select(AnalysisSlot).filter_by(**other_key).execution_options(populate_existing=True))}
+    for offset in protocol.OFFSETS:
+        program, model = other.get((offset, 'program')), other.get((offset, 'model'))
+        if not program or not model or (enabled and (offset, 'program') in existing):
+            continue
+        if (enabled and offset == protocol.PRIMARY and offset in model_offsets
+                and program.state == 'pending' and not program.staged_at
+                and program.deadline and at <= program.deadline and model.state == 'disabled'):
+            program.state, program.reason = 'superseded', 'calls_enabled'
+            continue
+        existing[offset, 'program'], existing[offset, 'model'] = program, model
+
+
 def register(session: Session, plan: dict, *, at: datetime, versions: dict,
              model_offsets: tuple[int, ...] = ()) -> list[AnalysisSlot]:
     """Register all six tracks together. Retries cannot enable a previously disabled track."""
@@ -72,6 +98,7 @@ def register(session: Session, plan: dict, *, at: datetime, versions: dict,
                    protocol=protocol.PROTOCOL, version_hash=version_hash)
         existing = {(r.offset_minutes, r.engine): r for r in session.scalars(
             select(AnalysisSlot).filter_by(**key).execution_options(populate_existing=True))}
+        _reuse_daily_tracks(session, key, versions, existing, at, model_offsets)
         for offset, deadline in targets.items():
             for engine in ('program', 'model'):
                 row = existing.get((offset, engine))

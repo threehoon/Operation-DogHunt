@@ -1,6 +1,6 @@
-"""每日自动预测：后台定时、窗口内取数、模型预算派发与今日视图。
+"""每日自动预测：后台定时、窗口内取数、按次数派发模型任务与今日视图。
 
-只处理当前美东比赛日；是否真的调用模型由配置授权与预算决定。状态以数据库为准，
+只处理当前美东比赛日；是否真的调用模型由配置授权与次数上限决定。状态以数据库为准，
 进程内只保留最近一次调度/取数结果与待展示的中文原因。所有可调用入口都由调用方
 注入 Settings 或测试替换，不在导入时读取密钥、不发网络请求。
 """
@@ -23,7 +23,7 @@ from app.core.config import Settings, get_settings
 from app.models.forecast import AnalysisRun, Game, GameAlias, GameRevision, Prediction
 from app.models.forecast_budget import BudgetClaim, ProviderBudget
 from app.models.slots import AnalysisSlot
-from app.services.forecast import budget, daily_invoke, daily_progress, local_day, protocol, slots, worker
+from app.services.forecast import budget, daily_invoke, daily_progress, local_day, pregame, protocol, slots, worker
 from app.services.forecast.daily_invoke import DAILY_PROVIDER as PROVIDER
 from app.services.model_settings import ModelSettingsError, chat_settings
 from app.services.odds import board
@@ -37,13 +37,12 @@ REFRESH_COOLDOWN_SECONDS = board.REFRESH_COOLDOWN
 MODEL_OFFSETS = (protocol.PRIMARY,)
 
 SKIP_MESSAGES = {
-    'daily_limit': '已达每日模型预算上限，本场未调用模型；仅显示规则结论。',
-    'ceiling_limit': '单次调用预估费用超过每日预算上限，未调用模型；仅显示规则结论。',
-    'budget_denied': '预算校验未通过，未调用模型；仅显示规则结论。',
+    'daily_limit': '已达每日模型调用次数上限，本场未调用模型；仅显示规则结论。',
+    'budget_denied': '授权校验未通过，未调用模型；仅显示规则结论。',
     'model_changed': '模型配置已变更，本场未调用模型；仅显示规则结论。',
     'dispatch_error': 'AI 调度异常，未生成有效分析；仅显示规则结论。',
 }
-GRANT_MESSAGE = '今日模型预算授权不可用。'
+GRANT_MESSAGE = '今日模型调用授权不可用。'
 _HINT = '仅显示规则结论。'
 
 _DECISION_LABELS = {
@@ -59,16 +58,16 @@ _EXCLUSION_LABELS = {
 }
 _STATE_LABELS = {
     'disabled': '已停用', 'waiting': '等待中', 'pending': '分析中', 'done': '已完成', 'late': '晚于截止',
-    'timeout': '超时', 'failed': '失败', 'missed': '未生成', 'limit': '预算已满', 'unavailable': '暂无可用',
+    'timeout': '超时', 'failed': '失败', 'missed': '未生成', 'limit': '次数已用完', 'unavailable': '暂无可用',
 }
 _SKIP_STATES = {
-    'daily_limit': 'limit', 'ceiling_limit': 'limit', 'budget_denied': 'unavailable', 'model_changed': 'disabled',
+    'daily_limit': 'limit', 'budget_denied': 'unavailable', 'model_changed': 'disabled',
     'dispatch_error': 'failed', 'switch_off': 'disabled', 'no_approval': 'disabled', 'model_settings_error': 'disabled',
-    'model_not_configured': 'disabled', 'price_not_configured': 'disabled', 'grant_error': 'unavailable',
+    'model_not_configured': 'disabled', 'grant_error': 'unavailable',
     'grant_stopped': 'unavailable',
 }
 _CONFIG_BLOCKS = {'switch_off', 'no_approval', 'model_settings_error', 'model_not_configured',
-                  'price_not_configured', 'model_changed'}
+                  'model_changed'}
 
 _utcnow: Callable[[], datetime] = lambda: datetime.now(UTC)
 
@@ -115,17 +114,6 @@ def _utc(value: datetime) -> datetime:
 
 def _iso(value: datetime | None) -> str | None:
     return _utc(value).isoformat() if value is not None else None
-
-
-def _money(value: Decimal) -> str:
-    text = format(value, 'f')
-    if '.' in text:
-        text = text.rstrip('0').rstrip('.')
-    return text or '0'
-
-
-def _decimal(value: Any) -> Decimal:
-    return value if isinstance(value, Decimal) else Decimal(str(value))
 
 
 def reset_state() -> None:
@@ -193,32 +181,21 @@ def _provider_usage(session: Session, start: datetime, end: datetime) -> list[Bu
         BudgetClaim.provider == PROVIDER, BudgetClaim.reserved_at >= start, BudgetClaim.reserved_at < end)))
 
 
-def _usage_totals(claims: list[BudgetClaim]) -> tuple[int, Decimal]:
-    costs = [(claim.actual_cost if claim.actual_cost is not None else claim.max_cost) for claim in claims]
-    return len(costs), sum((_decimal(cost) for cost in costs), Decimal(0))
-
-
-def _grant_limits(grant: ProviderBudget) -> dict[str, Any]:
-    return {
-        'provider': grant.provider, 'currency': grant.currency, 'starts_at': grant.starts_at,
-        'ends_at': grant.ends_at, 'max_calls': grant.max_calls, 'daily_calls': grant.daily_calls,
-        'max_cost': _decimal(grant.max_cost), 'daily_cost': _decimal(grant.daily_cost),
-        'approval_ref': grant.approval_ref,
-    }
-
-
 def _ensure_grant(session: Session, settings: Settings, day: str) -> ProviderBudget:
-    """为比赛的日历日登记供应商预算；同一配置幂等，冲突则抛 BudgetError。"""
+    """为比赛的日历日登记调用次数；同一配置幂等，冲突则抛 BudgetError。"""
     start, end = _day_bounds(day)
     ref = settings.forecast_daily_approval_ref.strip()
+    # 旧授权不可改写，沿用当日登记值。新任务只预留次数，金额列按表约束填零。
+    existing = session.get(ProviderBudget, (PROVIDER, start))
     policy = budget.ProviderPolicy(
         provider=PROVIDER, currency=settings.forecast_daily_currency, starts_at=start, ends_at=end,
         max_calls=settings.forecast_daily_max_calls, daily_calls=settings.forecast_daily_max_calls,
-        max_cost=_decimal(settings.forecast_daily_max_cost), daily_cost=_decimal(settings.forecast_daily_max_cost),
+        max_cost=existing.max_cost if existing else Decimal(0),
+        daily_cost=existing.daily_cost if existing else Decimal(0),
         approved=True, approval_ref=ref)
     grant = budget.authorize_provider(session, policy)
     if grant.stopped_at is not None:
-        raise budget.BudgetError('今日模型预算已停用。')
+        raise budget.BudgetError('今日模型调用已停用。')
     return grant
 
 
@@ -233,7 +210,7 @@ def _current_block(session: Session, settings: Settings, day: str) -> tuple[str,
     start, _ = _day_bounds(day)
     grant = session.get(ProviderBudget, (PROVIDER, start))
     if grant is not None and grant.stopped_at is not None:
-        return ('grant_stopped', '今日模型预算已停用。')
+        return ('grant_stopped', '今日模型调用已停用。')
     return None
 
 
@@ -304,7 +281,7 @@ def _scheduled_refresh(settings: Settings) -> dict:
 
 
 def refresh(settings: Settings | None = None) -> dict:
-    """手动触发一次取数 + tick；内部仍受取数冷却与预算约束。"""
+    """手动触发一次取数 + tick；内部仍受取数冷却与次数限制。"""
     settings = settings or get_settings()
     if not _manual_lock.acquire(blocking=False):
         raise DailyRefreshError(409, '已有更新任务正在进行，请稍后再试。')
@@ -397,44 +374,32 @@ def _plan_call(day: str, settings: Settings, slot_id: UUID) -> tuple[dict | None
                 return None, None
             now = _utcnow()
             if (slot.deadline is None or now > slot.deadline or now < slot.deadline - slots.WINDOW
-                    or slot.deadline is None or slot.staged_at is None):
+                    or slot.staged_at is None):
                 return None, None
             if not (slot.versions or {}).get('model'):
                 return None, ('model_changed', SKIP_MESSAGES['model_changed'])
-            try:
-                grant = _ensure_grant(session, settings, day)
-                limits = _grant_limits(grant)
-            except budget.BudgetError:
-                return None, ('budget_denied', '每日预算授权不可用或与登记档位不一致，未调用模型；仅显示规则结论。')
-            try:
-                ceiling = daily_invoke.cost_ceiling(settings, slot.snapshot)
-            except daily_invoke.ModelNotConfigured:
-                return None, ('budget_denied', '本次调用预估费用无法确认，未调用模型；仅显示规则结论。')
-            except Exception:
-                return None, ('dispatch_error', SKIP_MESSAGES['dispatch_error'])
-            claims = _provider_usage(session, limits['starts_at'], limits['ends_at'])
-            used_calls, used_cost = _usage_totals(claims)
-            if used_calls >= min(limits['max_calls'], limits['daily_calls']):
+            grant = _ensure_grant(session, settings, now.astimezone(protocol.ET).date().isoformat())
+            claims = _provider_usage(session, grant.starts_at, grant.ends_at)
+            if len(claims) >= min(grant.max_calls, grant.daily_calls):
                 return None, ('daily_limit', SKIP_MESSAGES['daily_limit'])
-            if used_cost + ceiling > min(limits['max_cost'], limits['daily_cost']):
-                code = 'ceiling_limit' if used_calls == 0 else 'daily_limit'
-                return None, (code, SKIP_MESSAGES[code])
             task_id = uuid5(NAMESPACE_URL, f'dog-hunt:daily-task:{slot_id}')
-            request_id = uuid5(NAMESPACE_URL, f'dog-hunt:daily-request:{slot_id}')
+            # 同一赛程修订的主档即使切换模型或提示词，也只领取一次。
+            key = f'{slot.game_id}:{slot.game_revision}:{slot.offset_minutes}'
+            request_id = uuid5(NAMESPACE_URL, f'dog-hunt:daily-request:{key}')
             policy = budget.TaskPolicy(
-                provider=PROVIDER, currency=limits['currency'], starts_at=limits['starts_at'],
-                ends_at=limits['ends_at'], max_calls=1, daily_calls=1, max_cost=ceiling, daily_cost=ceiling,
-                approved=True, approval_ref=limits['approval_ref'], task_id=task_id,
+                provider=PROVIDER, currency=grant.currency, starts_at=grant.starts_at,
+                ends_at=grant.ends_at, max_calls=1, daily_calls=1, max_cost=Decimal(0), daily_cost=Decimal(0),
+                approved=True, approval_ref=grant.approval_ref, task_id=task_id,
                 model=slot.versions['model'], protocol=protocol.PROTOCOL, book=protocol.BOOK,
                 version_hash=slot.version_hash, game_date=date.fromisoformat(day),
                 stages=(protocol.PRIMARY,), slot_ids=(slot.id,))
             budget.authorize_task(session, policy)
             return {
                 'task_id': task_id, 'request_id': request_id, 'slot_id': slot.id, 'provider': PROVIDER,
-                'model': slot.versions['model'], 'stage': protocol.PRIMARY, 'max_cost': ceiling,
+                'model': slot.versions['model'], 'stage': protocol.PRIMARY, 'max_cost': Decimal(0),
             }, None
     except budget.BudgetError:
-        return None, ('budget_denied', '每日预算授权不可用或与登记档位不一致，未调用模型；仅显示规则结论。')
+        return None, ('budget_denied', '每日调用授权不可用或与登记档位不一致，未调用模型；仅显示规则结论。')
     except WagerError:
         return None, ('dispatch_error', SKIP_MESSAGES['dispatch_error'])
 
@@ -504,6 +469,7 @@ def tick_once(settings: Settings | None = None, *, refresh_allowed: bool = True)
         calendar_day = now.astimezone(protocol.ET).date().isoformat()
         with _lock:
             stopping = bool(_state['stopping'])
+            scheduler_running = bool(_state['scheduler_running'])
         if stopping:
             return {'day': calendar_day, 'stopped': True, 'refreshed': False, 'refresh': None, 'tick': None,
                     'dispatched': [], 'skipped': [], 'problem': None, 'at': now.isoformat()}
@@ -538,6 +504,8 @@ def tick_once(settings: Settings | None = None, *, refresh_allowed: bool = True)
             inputs, schedule, input_problem, input_kind = None, None, None, None
             try:
                 inputs = local_day.inputs()
+                if not settings.injury_fallback:
+                    inputs = dict(inputs, injuries=None)
                 schedule = inputs.get('schedule')
             except WagerError:
                 input_problem, input_kind = '预测存储暂时不可用。', 'storage'
@@ -565,16 +533,18 @@ def tick_once(settings: Settings | None = None, *, refresh_allowed: bool = True)
         if block is None:
             try:
                 with transaction() as session:
-                    grant = _ensure_grant(session, settings, day)
-                    _grant_limits(grant)
+                    _ensure_grant(session, settings, calendar_day)
                 grant_ok = True
                 with _lock:
-                    _state['grant_errors'].pop(day, None)
+                    _state['grant_errors'].pop(calendar_day, None)
             except (budget.BudgetError, WagerError, OSError, ValueError, TypeError):
                 with _lock:
-                    _state['grant_errors'][day] = ('grant_error', GRANT_MESSAGE)
+                    _state['grant_errors'][calendar_day] = ('grant_error', GRANT_MESSAGE)
                 grant_ok = False
         model_offsets = MODEL_OFFSETS if grant_ok else ()
+        if grant_ok and versions:
+            # 旧版因缺价停用的档位保持原样。新授权只在尚未截止的窗口生效。
+            versions = {**versions, 'limit_mode': 'calls'}
 
         def attempt() -> None:
             nonlocal report, input_problem, input_kind
@@ -582,7 +552,8 @@ def tick_once(settings: Settings | None = None, *, refresh_allowed: bool = True)
                 if inputs is None:
                     raise ValueError('missing local inputs')
                 report = worker.tick(day, inputs, versions=versions, model_offsets=model_offsets, clock=_utcnow,
-                                     learning=settings.forecast_learning)
+                                     learning=settings.forecast_learning,
+                                     poll_seconds=settings.forecast_daily_interval_seconds if scheduler_running else None)
                 input_problem, input_kind = None, None
             except WagerError:
                 report, input_problem, input_kind = None, '预测存储暂时不可用。', 'storage'
@@ -893,7 +864,7 @@ def _today_payload(session: Session, day: str, now: datetime, settings: Settings
         for claim in session.scalars(select(BudgetClaim).where(BudgetClaim.slot_id.in_([s.id for s in model_slots]))):
             claims[claim.slot_id] = claim
 
-    block = _current_block(session, settings, day)
+    block = _current_block(session, settings, now.astimezone(protocol.ET).date().isoformat())
     with _lock:
         skips = {key: dict(value) for key, value in _state['skips'].items()}
 
@@ -946,6 +917,8 @@ def _today_payload(session: Session, day: str, now: datetime, settings: Settings
         claim = claims.get(model_slot.id) if model_slot is not None else None
         skip = skips.get(model_slot.id) if model_slot is not None else None
         ai = _ai_view(model_slot, model_run, claim, skip, block, now, versions, model_preds)
+        preview = pregame.latest(session, game_id, revision.revision, now) if revision is not None else None
+        comparison = (program_slot.snapshot or {}).get('pregame_comparison') if program_slot else None
         rules_message = rules['message']
         markets = list(rules['markets'].values()) + list(ai['markets'].values())
         has_eligible = any(row is not None and row['eligible'] for row in markets)
@@ -975,6 +948,7 @@ def _today_payload(session: Session, day: str, now: datetime, settings: Settings
             'status': rules['status'], 'status_label': rules['label'], 'message': rules_message,
             'reason': program_slot.reason if program_slot is not None else None,
             'rules': rules, 'ai': ai, 'generated_at': generated_at,
+            'preview': pregame.preview_view(preview) if preview else None, 'comparison': comparison,
             'updated_at': _iso(updated_at) if updated_at is not None else None,
             'has_eligible': has_eligible,
         })
@@ -1043,6 +1017,28 @@ def today(day: str | None = None, *, settings: Settings | None = None, now: date
         return payload
 
 
+def preview(source_id: int, day: str) -> dict:
+    try:
+        records = local_day.inputs()
+        plan = protocol.plan(day, records['schedule'])
+    except (AttributeError, ValueError, KeyError, TypeError, OSError):
+        raise WagerError(409, 'schedule_unverified', '当前赛程无法核实，请稍后重试。') from None
+    with transaction() as session:
+        now = _utc(_utcnow())
+        progress = _read_progress(session, now)
+        if progress.get('phase') != 'active' or progress.get('active_day') != day:
+            raise InactiveDayError()
+        game = next((row for row in plan['games'] if row['game_id'] == source_id), None)
+        if game is None:
+            raise WagerError(404, 'game_not_found', '当前赛程找不到这场比赛，请重新载入页面。')
+        start = _plan_start(game)
+        if start is None:
+            raise WagerError(409, 'unknown_start', '开赛时间尚未确认。')
+        if now >= start:
+            raise WagerError(409, 'game_started', '比赛已开赛，赛前分析已关闭。')
+        return pregame.create(session, game, records, now, _utcnow)
+
+
 def status(*, settings: Settings | None = None, now: datetime | None = None) -> dict:
     settings = settings or get_settings()
     now = _utc(now or _utcnow())
@@ -1054,15 +1050,12 @@ def status(*, settings: Settings | None = None, now: datetime | None = None) -> 
         day = active if isinstance(active, str) and progress.get('phase') == 'active' else None
         payload = (_today_payload(session, day, now, settings, versions) if day is not None
                    else {'games': []})
-        budget_day = day or calendar_day
-        block = _current_block(session, settings, budget_day)
-        start, end = _day_bounds(budget_day)
+        block = _current_block(session, settings, calendar_day)
+        start, end = _day_bounds(calendar_day)
         claims = _provider_usage(session, start, end)
-        used_calls, used_cost = _usage_totals(claims)
+        used_calls = len(claims)
     max_calls = settings.forecast_daily_max_calls
-    max_cost = _decimal(settings.forecast_daily_max_cost)
     remaining_calls = max(0, max_calls - used_calls)
-    remaining_cost = max(Decimal(0), max_cost - used_cost)
     counts = {'planned': len(payload['games']), 'total': len(payload['games']), 'completed': 0, 'waiting': 0,
               'analyzing': 0, 'not_generated': 0, 'failed': 0,
               'ai_done': 0, 'ai_failed': 0, 'ai_pending': 0, 'ai_disabled': 0, 'ai_missed': 0, 'ai_late': 0}
@@ -1083,9 +1076,9 @@ def status(*, settings: Settings | None = None, now: datetime | None = None) -> 
         'enabled': block is None, 'blocked_reason': block[0] if block else None,
         'blocked_message': _hint(block[1]) if block else None, 'provider': PROVIDER,
         'model': versions.get('model') or _resolved_model(settings), 'currency': settings.forecast_daily_currency,
-        'max_calls': max_calls, 'max_cost': _money(max_cost), 'used_calls': used_calls,
-        'used_cost': _money(used_cost), 'remaining_calls': remaining_calls, 'remaining_cost': _money(remaining_cost),
-        'limit_reached': used_calls >= max_calls or used_cost >= max_cost,
+        'limit_mode': 'calls', 'max_calls': max_calls, 'used_calls': used_calls,
+        'remaining_calls': remaining_calls, 'limit_reached': used_calls >= max_calls,
+        'max_cost': None, 'used_cost': None, 'remaining_cost': None,
         'approval_ref_set': bool(settings.forecast_daily_approval_ref.strip()),
     }
     return {

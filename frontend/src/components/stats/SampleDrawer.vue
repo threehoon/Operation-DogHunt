@@ -3,7 +3,7 @@ import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import SideDrawer from '@/components/common/SideDrawer.vue'
 import { cashTime, statusLabel } from '@/components/records/wagerDisplay'
 import { getSamples, StatisticsError } from '@/api/statistics'
-import { marketLabels, metrics, type Drill, type Inclusion, type SamplePage } from '@/types/statistics'
+import { dateSources, marketLabels, metrics, type Drill, type Inclusion, type SamplePage } from '@/types/statistics'
 import { metricNotes, money, rates, scopeText } from './personal'
 
 export interface SampleLocation { inclusion: Inclusion; cursors: (string | null)[]; id: string; top: number }
@@ -27,14 +27,14 @@ const matchup = computed(() => {
 const calculation = computed(() => {
   if (!page.value) return ''
   const { metric, summary } = page.value
-  if (metric === 'records') return `已核对 ${summary.count} 笔`
+  if (metric === 'records') return `计入战绩 ${summary.count} 笔 · ${summary.wins} 赢 / ${summary.losses} 输 / ${summary.pushes} 走盘 / ${summary.voids} 作废`
   if (metric === 'pending' || metric === 'unchecked') return '全部未处理 · 不限结算日期'
   return `${rates(summary)[metric]} · ${metricNotes(summary)[metric]}`
 })
 let restore: SampleLocation | undefined
 watch(() => props.drill, drill => {
   restore = drill ? props.resume : undefined
-  inclusion.value = restore?.inclusion ?? 'all'
+  inclusion.value = restore?.inclusion ?? (drill?.metric === 'confirmed_net' || drill?.metric === 'records' ? 'included' : 'all')
   cursors.value = restore?.cursors ?? [null]
 }, { immediate: true })
 watch([() => props.drill, inclusion, cursors, retry], async ([drill, mode, trail], _, cleanup) => {
@@ -87,7 +87,7 @@ function select(mode: Inclusion) {
         <button v-else class="btn" @click="retry++">重试读取明细</button>
       </div>
       <template v-else-if="page">
-        <p class="text-2">{{ scopeText(page.scope) }}（北京结算日） · {{ drill.market ? marketLabels[drill.market] : '全部玩法' }}<br v-if="matchup" />{{ matchup }}</p>
+        <p class="text-2">{{ scopeText(page.scope) }} · {{ drill.market ? marketLabels[drill.market] : '全部玩法' }}<br v-if="matchup" />{{ matchup }}</p>
         <p class="num">{{ calculation }}</p>
         <p ref="notice" class="text-2" role="status" tabindex="-1">{{ choices[inclusion] }} {{ page.total }} 笔<span v-if="page.total"> · 第 {{ cursors.length }} 页</span></p>
         <p v-if="!page.total">没有符合条件的样本。</p>
@@ -97,7 +97,8 @@ function select(mode: Inclusion) {
             <span class="tag" :class="row.included ? 'tag--ok' : 'tag--warn'">{{ row.included ? '纳入' : '排除' }}</span>
           </header>
           <p>{{ marketLabels[row.market_type] }} · {{ row.market || '未填玩法' }} · {{ row.selection || '未填下注内容' }}</p>
-          <p>比赛日（美东）{{ row.game_date }} · 结算（北京）{{ cashTime(row.actual_settled_at) }}</p>
+          <p v-if="row.date_source">统计日 {{ row.stat_date }} · {{ dateSources[row.date_source] }}</p>
+          <p>比赛日（美东）{{ row.game_date }} · 实际结算（北京）{{ cashTime(row.actual_settled_at) }}</p>
           <p class="num">{{ row.confirmed ? '已核对' : '未核对' }} · 净额 {{ money(row.net) }} · 风险额 {{ money(row.risk, false) }}（{{ row.currency ?? '币种未填' }}）</p>
           <p v-if="row.numerator !== null || row.denominator !== null" class="num">分子 {{ row.numerator ?? '—' }} · 分母 {{ row.denominator ?? '—' }}</p>
           <p v-if="row.reasons.length" class="reason">{{ row.reasons.join('、') }}</p>

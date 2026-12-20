@@ -120,19 +120,26 @@ def event(logger: logging.Logger, name: str, msg: str, *, level: int = logging.I
     logger.log(level, msg, extra={"event": name, "data": data, "err": error})
 
 
-def run_step(logger: logging.Logger, step: str, fn: Callable[..., str], *args) -> None:
-    """后台取数的一步：fn 返回一句结果；含“未更新”算失败，含“跳过”算跳过。任何意外都不向外抛，不影响已保存的盘口。"""
+def run_step(logger: logging.Logger, step: str, fn: Callable[..., str], *args) -> dict:
+    """后台取数的一步：fn 返回一句结果；含“未更新”算失败，含“跳过”算跳过。任何意外都不向外抛，不影响已保存的盘口。
+
+    返回 {"step", "status", "message"}，供调用方把结果暴露给接口和页面。
+    """
     started = monotonic()
     event(logger, "task.step", f"{step}开始", step=step, status="start")
     try:
         outcome = fn(*args)
     except Exception as exc:  # 可选步骤：任何意外都不能让已保存的盘口更新变成失败。
-        event(logger, "task.step", f"{step}未更新：意外错误", level=logging.WARNING, error=exc,
+        message = f"{step}未更新：意外错误"
+        event(logger, "task.step", message, level=logging.WARNING, error=exc,
               step=step, status="failed", ms=round((monotonic() - started) * 1000))
-        return
+        return {"step": step, "status": "failed", "message": message}
+    if not isinstance(outcome, str):
+        outcome = f"{step}未更新：返回格式异常"
     status = "failed" if "未更新" in outcome else "skipped" if "跳过" in outcome else "done"
     event(logger, "task.step", outcome, level=logging.WARNING if status == "failed" else logging.INFO,
           step=step, status=status, ms=round((monotonic() - started) * 1000))
+    return {"step": step, "status": status, "message": outcome}
 
 
 class _ContextFilter(logging.Filter):

@@ -8,6 +8,17 @@ export interface OddsEvent {
   away_team: string
   bookmakers: OddsBookmaker[]
 }
+export interface OddsExtrasStep {
+  status: 'pending' | 'done' | 'skipped' | 'failed'
+  message: string
+  at: string | null
+}
+export interface OddsExtras {
+  status: 'running' | 'ok' | 'partial' | 'failed'
+  started_at: string | null
+  finished_at: string | null
+  steps: Record<string, OddsExtrasStep>
+}
 export interface OddsBoard {
   status: 'available' | 'empty' | 'unavailable'
   provider: string
@@ -16,4 +27,5 @@ export interface OddsBoard {
   message: string
   events: OddsEvent[]
   quota: { last: string | null; remaining: string | null; used: string | null } | null
+  extras: OddsExtras | null
 }

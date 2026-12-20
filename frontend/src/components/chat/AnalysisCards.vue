@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import AnalystDisclosure from '@/components/stats/analyst/AnalystDisclosure.vue'
+
 // 只展示服务端判断；旧版存档保留当时的把握与范围。
 import type { AnalysisCard, AnalysisLean, AnalysisLeanV2 } from '@/types/api'
 import { dateTime, signed, team } from '@/components/odds/format'
 
-defineProps<{ cards: AnalysisCard[] }>()
+defineProps<{ cards: AnalysisCard[]; requestId?: string | null }>()
 
 const tone = { 高: 'lean-conf--high', 中: 'lean-conf--mid', 低: 'lean-conf--low' } as const
 const markets = { spread: '让分', total: '大小分' } as const
@@ -105,6 +107,8 @@ function margin(card: AnalysisCard, [low, high]: [number, number]): string {
         </div>
       </div>
       <p v-if="card.missing.length" class="card-missing">缺失资料：{{ card.missing.join('、') }}</p>
+      <AnalystDisclosure v-if="requestId && card.event_id && card.version === 'match_analysis_v2'"
+        :key="requestId + card.event_id" :event-id="card.event_id" :request-id="requestId" />
     </article>
   </section>
 </template>

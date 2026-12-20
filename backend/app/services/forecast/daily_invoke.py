@@ -1,6 +1,6 @@
-"""每日自动预测的模型侧：版本指纹、事实快照、费用上限与一次真实调用。
+"""每日自动预测的模型侧：版本指纹、事实快照、按次数授权的一次调用。
 
-只有每日自动分析开关打开、填写了调用授权说明、聊天模型与单价完整时才允许调用；
+只有每日自动分析开关打开、填写了调用授权说明、聊天模型配置完整时才允许调用；
 其余情况由调用方记录中文原因并保持规则结论可用。模型只解释规则结论，不改结论。
 """
 from __future__ import annotations
@@ -9,7 +9,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from pathlib import Path
 from typing import Callable
@@ -22,28 +22,32 @@ from app.services.forecast import conversation
 from app.services.forecast.worker import Answer
 from app.services.model_settings import ModelSettingsError, chat_settings
 
-PROMPT_VERSION = 'daily_analyst_v1'
-PROMPT_PATH = Path(__file__).resolve().parents[2] / 'prompts' / 'forecast' / f'{PROMPT_VERSION}.md'
+BASE_PROMPT_VERSION = 'daily_analyst_v1'
+PROMPT_VERSION = 'daily_analyst_v2'
+PROMPT_DIR = Path(__file__).resolve().parents[2] / 'prompts' / 'forecast'
 DAILY_PROVIDER = 'daily-chat'
 ALGORITHM = 'match_analysis_v2'
 MIN_REMAINING_SECONDS = 1.0
 MAX_FACTS_CHARS = 11500
-_PRICE_UNIT = Decimal(1_000_000)
-_COST_QUANTUM = Decimal('0.000001')
 # 不依赖进程时区；生产默认时钟，测试可注入固定时钟。
 _utcnow = lambda: datetime.now(UTC)
 
 
 class ModelNotConfigured(ValueError):
-    """模型或单价配置不完整，不应发起调用。"""
+    """模型配置不完整，不应发起调用。"""
 
 
-def prompt_text() -> str:
-    return PROMPT_PATH.read_text(encoding='utf-8').strip()
+def prompt_text(version: str = PROMPT_VERSION) -> str:
+    base = (PROMPT_DIR / f'{BASE_PROMPT_VERSION}.md').read_text(encoding='utf-8').strip()
+    if version == BASE_PROMPT_VERSION:
+        return base
+    if version != PROMPT_VERSION:
+        raise ModelNotConfigured('未知的赛前复核提示词版本。')
+    return base + '\n\n' + (PROMPT_DIR / f'{PROMPT_VERSION}.md').read_text(encoding='utf-8').strip()
 
 
-def instructions_text() -> tuple[str, dict]:
-    prompt = prompt_text()
+def instructions_text(version: str = PROMPT_VERSION) -> tuple[str, dict]:
+    prompt = prompt_text(version)
     block, meta = load_chat_knowledge()
     return prompt + '\n\n' + block, meta
 
@@ -85,8 +89,6 @@ def model_block_reason(settings: Settings) -> tuple[str, str] | None:
         return ('model_settings_error', '聊天模型配置无法读取，请检查模型设置。')
     if not resolved.model_configured:
         return ('model_not_configured', '聊天模型尚未配置（地址、密钥或模型名）。')
-    if settings.chat_price_input_per_million <= 0 or settings.chat_price_output_per_million <= 0:
-        return ('price_not_configured', '聊天模型单价未配置（输入、输出每百万 token 价格须大于 0）。')
     return None
 
 
@@ -139,12 +141,13 @@ def facts_text(snapshot: dict) -> str:
     """把冻结快照压成一条受长度约束的用户消息；不引入快照之外的事实。"""
     event = _compact_event(snapshot)
     attempts = (
-        (True, True, False),
-        (False, True, False),
-        (False, False, False),
-        (False, False, True),
+        (True, True, False, True),
+        (False, True, False, True),
+        (False, False, False, True),
+        (False, False, True, True),
+        (False, False, True, False),
     )
-    for include_sources, include_book, compact_card in attempts:
+    for include_sources, include_book, compact_card, include_injuries in attempts:
         payload = {
             'event': event if include_book else {k: v for k, v in event.items() if k != 'bookmakers'},
             'bookmaker_key': event.get('bookmaker_key'),
@@ -152,52 +155,21 @@ def facts_text(snapshot: dict) -> str:
         }
         if include_sources:
             payload['sources'] = snapshot.get('sources')
+        comparison = snapshot.get('pregame_comparison')
+        if comparison:
+            payload['pregame_comparison'] = comparison if include_injuries else {
+                key: {k: v for k, v in stage.items() if k != 'injuries'} if stage else None
+                for key, stage in comparison.items()
+            }
         text = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), default=str)
         if len(text) <= MAX_FACTS_CHARS:
             return text
     raise ValueError('daily snapshot facts exceed the model message limit')
 
 
-def _prices(settings: Settings) -> tuple[Decimal, Decimal]:
-    try:
-        price_in = Decimal(str(settings.chat_price_input_per_million))
-        price_out = Decimal(str(settings.chat_price_output_per_million))
-    except (InvalidOperation, ValueError, TypeError):
-        raise ModelNotConfigured('聊天模型单价无法解析。') from None
-    if price_in <= 0 or price_out <= 0:
-        raise ModelNotConfigured('聊天模型单价未配置（输入、输出每百万 token 价格须大于 0）。')
-    return price_in, price_out
-
-
-def _ceiling(prompt: str, block: str, facts: str, settings: Settings) -> Decimal:
-    price_in, price_out = _prices(settings)
-    in_tokens = len((prompt + '\n\n' + block).encode('utf-8')) + len(facts.encode('utf-8'))
-    out_tokens = int(settings.model_max_output_tokens)
-    raw = (Decimal(in_tokens) * price_in + Decimal(out_tokens) * price_out) / _PRICE_UNIT
-    ceiling = raw.quantize(_COST_QUANTUM, rounding=ROUND_CEILING)
-    return max(ceiling, _COST_QUANTUM)
-
-
-def cost_ceiling(settings: Settings, snapshot: dict) -> Decimal:
-    """调用前冻结的单次费用上限：输入按 UTF-8 字节数（token 数不会超过字节数），输出按最大输出。"""
-    prompt = prompt_text()
-    block, _ = load_chat_knowledge()
-    return _ceiling(prompt, block, facts_text(snapshot), settings)
-
-
-def charge(settings: Settings, usage) -> Decimal | None:
-    if usage is None:
-        return None
-    price_in, price_out = _prices(settings)
-    raw = (Decimal(int(usage.input_tokens)) * price_in
-           + Decimal(int(usage.output_tokens)) * price_out) / _PRICE_UNIT
-    return max(raw.quantize(_COST_QUANTUM, rounding=ROUND_CEILING), Decimal(0))
-
-
 @dataclass(frozen=True)
 class PreparedCall:
     settings: Settings
-    prompt: str
     instructions: str
     facts: str
     remaining: float
@@ -216,17 +188,18 @@ def _prepare(settings: Settings, *, provider: str, model: str, versions: dict, s
         raise ModelNotConfigured('聊天模型配置无法读取。') from None
     if not current.model_configured or current.model_name.strip() != model:
         raise ModelNotConfigured('聊天模型配置已变更。')
-    prompt = prompt_text()
-    instructions, meta = instructions_text()
+    version = (versions or {}).get('prompt_version') or BASE_PROMPT_VERSION
+    prompt = prompt_text(version)
+    instructions, meta = instructions_text(version)
     expected_knowledge = ((versions or {}).get('knowledge') or {}).get('sha256')
-    if (prompt_digest(prompt_text()) != (versions or {}).get('prompt_sha256')
+    if (prompt_digest(prompt) != (versions or {}).get('prompt_sha256')
             or meta.get('sha256') != expected_knowledge):
         raise ModelNotConfigured('提示词或知识库已变化，等待下一次取数。')
     remaining = (deadline - clock()).total_seconds()
     if remaining < MIN_REMAINING_SECONDS:
         raise TimeoutError('daily deadline reached')
     facts = facts_text(snapshot)
-    return PreparedCall(settings=current, prompt=prompt, instructions=instructions,
+    return PreparedCall(settings=current, instructions=instructions,
                         facts=facts, remaining=remaining)
 
 
@@ -292,10 +265,6 @@ def make_invoke(settings: Settings, *, clock: Callable[[], datetime] = _utcnow,
         prepared = _prepare(settings, provider=provider, model=model, versions=versions,
                             snapshot=snapshot, deadline=deadline, clock=clock)
         message = ChatMessage(role='user', content=prepared.facts)
-        ceiling = _ceiling(prepared.prompt, prepared.instructions[len(prepared.prompt) + 2:],
-                           prepared.facts, settings)
-        if ceiling > max_cost:
-            raise ModelNotConfigured('本次调用预估费用超过授权上限。')
 
         async def call():
             return await asyncio.wait_for(
@@ -313,6 +282,6 @@ def make_invoke(settings: Settings, *, clock: Callable[[], datetime] = _utcnow,
         if not isinstance(reply, str) or not reply.strip():
             raise ValueError('empty model reply')
         _verify_reply(snapshot, reply)
-        return Answer(reply=reply, cost=charge(prepared.settings, getattr(response, 'usage', None)))
+        return Answer(reply=reply, cost=None)
 
     return invoke

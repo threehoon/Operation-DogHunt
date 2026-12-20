@@ -65,35 +65,20 @@ def counts(rows):
     return dict(n=len(rows), occurrences=dict(occurrences), unique=dict(unique), combinations=dict(combos))
 
 
-# The original batch reader deliberately pins even *writers*. Keep that
-# command strict. Only this report can certify a collector-only revision, and
-# only after recomputing every prediction and the complete scoring summary.
-CONTROL_ID = '479849cd0fc0accdebbf02d47212f0cc0b465af7f407c7553c1cda7fc2da0faa'
-_VERIFIED_WRITERS = {
-    'backend/app/services/odds/injuries.py': 'fe34daac60c09b3f2632aafa320742931dece33bddb60ab5c985fac4ffd085a7',
-    'backend/app/services/odds/schedule.py': '399c1fd2074b91820ef67402a4dcbeffc803a1a8972d608509a28ab3627e790b',
-    'backend/app/services/odds/team_stats.py': '823f4a7ee0a7e53a698b01f175e9215c8bf0cc956eec92c485c73bca543655d4',
-}
+# One registered control revision. Replays of other self-consistent batches,
+# even from the same engine, are not the fixed control and must stay unavailable.
+CONTROL_RELATIVE = 'data/strategy_lab/v2-control-20261219-r3.json'
+CONTROL_ID = 'f61c4f66e970b91172ee96f4adadc2214bb320f17b5e41ef2f2427d8f73f20b9'
 
 
 def verified_control(path):
     envelope = json.loads(path.read_bytes())
-    pack = envelope['batch']
-    if envelope.get('batch_id') != CONTROL_ID or pack['engine'] == batch.engine():
-        return batch.replay(path)
-    if (pack['format'] != batch.FORMAT or batch.digest(pack) != CONTROL_ID or
-            batch.engine() != (pack['engine'] | _VERIFIED_WRITERS)):
+    pack = envelope.get('batch')
+    if (not isinstance(pack, dict) or envelope.get('batch_id') != CONTROL_ID
+            or pack.get('format') != batch.FORMAT or batch.digest(pack) != CONTROL_ID
+            or pack.get('engine') != batch.engine()):
         raise ValueError('unverified strategy or control revision')
-    rows = batch.predictions(pack['inputs'])
-    if batch.digest(rows) != pack['prediction_hash']:
-        raise ValueError('control predictions differ after collector update')
-    for row in rows:
-        row['label'] = pack['labels'][row['event_id']]
-    summary = batch.summarize(rows)
-    if batch.digest(summary) != pack['summary_hash']:
-        raise ValueError('control scores differ after collector update')
-    return dict(batch_id=CONTROL_ID, labels_version=pack['labels_version'], rows=rows,
-                summary=summary, audit=pack['inputs']['audit'])
+    return batch.replay(path)
 
 
 def inspect(path):

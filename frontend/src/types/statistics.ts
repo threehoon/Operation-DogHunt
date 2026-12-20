@@ -2,12 +2,16 @@ import type { WagerStatus } from './wagers'
 
 export const periods = { today: '今日', yesterday: '昨日', '7d': '近 7 天', '30d': '近 30 天', month: '本月', all: '全部' }
 export const marketLabels = { spread: '让分', total: '大小分', other: '其他' }
-export const metrics = { net: '实际净盈亏', risk: '已核对投入', roi: 'ROI', hit_rate: '命中率', pending: '待结算', unchecked: '待核对', records: '逐笔明细' }
+export const metrics = { confirmed_net: '已核对净额', net: '现金入账', risk: '计入 ROI 的投入', roi: 'ROI', hit_rate: '命中率', pending: '待结算', unchecked: '待核对', records: '逐笔明细' }
+export const dateSources = { settlement: '实际结算日（北京）', commence: '开球日（北京）', game: '比赛日（美东）' }
 export type Metric = keyof typeof metrics
 export type Market = keyof typeof marketLabels
 export type StatFilter = ({ preset: keyof typeof periods } | { from: string; to: string }) & { market?: Market }
 export interface Summary {
   count: number
+  fallback_count: number
+  confirmed_net: string | null
+  confirmed_net_count: number
   net: string | null
   net_count: number
   risk: string | null
@@ -46,6 +50,8 @@ export interface Sample {
   id: string
   revision: number
   game_date: string
+  stat_date: string | null
+  date_source: keyof typeof dateSources | null
   home_team: string
   away_team: string
   market: string | null

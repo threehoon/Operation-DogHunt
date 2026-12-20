@@ -2,12 +2,43 @@
 from datetime import UTC, datetime, timedelta
 
 from app.services.forecast.identity import compatible
+from app.services.odds.injuries import complete, current, primary_record
 from app.services.strategy_lab import capture as rules, sampling
 from app.services.strategy_lab.sampling import BOOK, ET, stamp
 
 PROTOCOL = 'daily-v1'
 OFFSETS = (240, 60, 15)
 PRIMARY = 60
+
+
+def usable_report(report, event, at):
+    return current(report, event, at) and all(
+        isinstance(p['player'], str) and p['player'].strip()
+        for team in report['teams'].values() for p in team['players'])
+
+
+def select_injuries(event, at, snapshots, inputs, sources):
+    """日常快照按场选择官方表。旧归档没有官方表字段，按原口径重放。"""
+    if 'official_reports' not in snapshots:
+        return
+    report = (snapshots['official_reports'] or {}).get(event.id)
+    backup = inputs.get('injuries')
+    if not usable_report(report, event, at):
+        if backup:
+            inputs['injuries'] = primary_record({}, backup)
+        return
+    # 未提交的一侧不能在赛后复盘中被备用名单填成已提交。
+    official = {key: report[key] for key in
+                ('status', 'published_at', 'fetched_at', 'game_date', 'matchup', 'teams')}
+    inputs['injuries'] = primary_record({event.id: official}, None)
+    if backup and not complete(report):
+        if 'injuries' in sources:
+            sources['injuries_backup'] = sources['injuries']
+        inputs['injuries']['backup'] = backup
+    sources['injuries'] = dict(provider='NBA', fetched_at=report['published_at'],
+                               capture_completed_at=report['fetched_at'], sha256=report.get('sha256'),
+                               submitted={side: report['teams'][getattr(event, side + '_team')]['submitted']
+                                          for side in ('home', 'away')})
 
 
 def plan(day: str, schedule: dict) -> dict:
@@ -62,8 +93,9 @@ def capture(game: dict, offset: int, at: datetime, snapshots: dict) -> dict:
                 meta['reason'] = str(exc) if isinstance(exc, rules.Invalid) else 'invalid_source'
                 if name in ('odds', 'schedule'):
                     raise rules.Invalid(f"{name}:{meta['reason']}") from exc
-        card = rules.market_prediction(board, game, evidence, at, snapshots.get('odds_history'))
         event = board.events[0]
+        select_injuries(event, at, snapshots, evidence['inputs'], evidence['sources'])
+        card = rules.market_prediction(board, game, evidence, at, snapshots.get('odds_history'))
         payload = dict(status='available', provider=board.provider, stale=False,
                        fetched_at=snapshots['odds']['fetched_at'], capture_completed_at=evidence['captured_at'],
                        selection=dict(event_id=event.id, bookmaker_key=BOOK), events=[event.model_dump(mode='json')],

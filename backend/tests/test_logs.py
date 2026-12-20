@@ -29,7 +29,8 @@ REAL_CLIENT = httpx.Client
 
 def settings():
     return Settings(_env_file=None, model_base_url="https://relay.example/v1", model_api_key="test-secret-value",
-                    model_name="test-model", model_extra_headers='{"x-relay-auth":"extra-secret-value"}')
+                    model_name="test-model", model_extra_headers='{"x-relay-auth":"extra-secret-value"}',
+                    chat_analyst_pass=False)
 
 
 class FileLogCase(unittest.TestCase):
@@ -149,7 +150,7 @@ class StepTests(FileLogCase):
         with patch.object(board.schedule, "log_refresh", side_effect=step), patch.object(board.injuries, "log_refresh"), \
              patch.object(board.team_stats, "log_refresh"), patch.object(board.season, "log_refresh"):
             with applog.trace("abcdefabcdef"):
-                board.start_extras(["e"]).join(5)
+                board.start_extras(["e"], root=self.root).join(5)
         rows = [e for e in self.entries() if e["event"] in {"task.start", "task.step", "task.end"}]
         self.assertEqual([e["event"] for e in rows], ["task.start", "task.step", "task.end"])
         self.assertTrue(all(e["trace_id"].startswith("task-") and e["parent"] == "abcdefabcdef" for e in rows))

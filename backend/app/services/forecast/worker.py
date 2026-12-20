@@ -1,12 +1,16 @@
 """Single-attempt daily dispatch. No scheduler, default provider or network fallback."""
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
+from sqlalchemy import select
+
+from app.models.slots import AnalysisSlot
 from app.models.forecast_budget import BudgetClaim, ProviderBudget, TaskBudget
-from app.services.forecast import archive, autonomous, budget, protocol, slots
+from app.services.forecast import archive, autonomous, budget, pregame, protocol, slots
+from app.services.strategy_lab import capture as rules
 from app.services.wagers import transaction
 
 
@@ -20,7 +24,25 @@ def _clock():
     return datetime.now(UTC)
 
 
-def tick(day: str, snapshots: dict, *, versions: dict, model_offsets: tuple[int, ...] = (), clock=_clock, learning=False) -> dict:
+def _awaiting_report(snapshots, evidence, now, deadline, poll_seconds):
+    # 盘口先返回，伤病更新在后台。仅在下轮仍有足够时间冻结时让出一次轮询。
+    started = snapshots.get('injuries_pending_since')
+    if not started or not poll_seconds:
+        return False
+    reserve = poll_seconds + 90
+    quotes = evidence['quotes'][protocol.BOOK]
+    if ((deadline-now).total_seconds() <= reserve or
+            any(quotes[k]['age_seconds'] + reserve >= rules.STALE_SECONDS for k in rules.MARKETS)):
+        return False
+    try:
+        elapsed = now - rules.moment(started)
+    except (ValueError, TypeError):
+        return False
+    return timedelta() <= elapsed < timedelta(seconds=60)
+
+
+def tick(day: str, snapshots: dict, *, versions: dict, model_offsets: tuple[int, ...] = (), clock=_clock,
+         learning=False, poll_seconds=None) -> dict:
     """Register the slate and run due program tracks from already available local inputs.
 
     The caller polls again for incomplete sources within a window. No polling or
@@ -42,21 +64,37 @@ def tick(day: str, snapshots: dict, *, versions: dict, model_offsets: tuple[int,
             if not program.deadline or not program.deadline - slots.WINDOW <= now <= program.deadline:
                 continue
             if program.state == 'pending':
+                if versions.get('limit_mode') == 'calls' and offset == protocol.PRIMARY:
+                    # 新版本不能覆盖已有领取的主档，包括旧版以档位 ID 生成的领取号。
+                    claimed = session.scalar(select(BudgetClaim.request_id).join(
+                        AnalysisSlot, AnalysisSlot.id == BudgetClaim.slot_id).where(
+                        AnalysisSlot.game_id == program.game_id,
+                        AnalysisSlot.game_revision == program.game_revision,
+                        AnalysisSlot.protocol == program.protocol, AnalysisSlot.offset_minutes == offset))
+                    if claimed is not None:
+                        continue
                 if not program.staged_at:
                     capture = protocol.capture(game, offset, now, snapshots)
+                    if (offset == protocol.PRIMARY and capture['state'] == 'locked'
+                            and _awaiting_report(snapshots, capture['evidence'], now, program.deadline, poll_seconds)):
+                        continue
                     if learning and offset == protocol.PRIMARY and capture['state'] == 'locked':
-                        from .learning import pregame
+                        from .learning import pregame as learning_pregame
                         from copy import deepcopy
                         trial = deepcopy(capture)
                         try:
-                            pregame.prepare(session, trial, game, now)
+                            learning_pregame.prepare(session, trial, game, now)
                             capture = trial
                         except Exception as exc:
-                            pregame.log.warning('learning skipped %s', type(exc).__name__)
+                            learning_pregame.log.warning('learning skipped %s', type(exc).__name__)
                     end = archive._utc(clock())
                     if capture['state'] == 'missing' and end < program.deadline:
                         missing.append((program_id, capture['reason']))
                         continue
+                    if (capture['state'] == 'locked' and offset == protocol.PRIMARY
+                            and versions.get('collector') == 'forecast-daily-v1'):
+                        pregame.add_comparison(session, capture['payload'], program.game_id, program.game_revision, now)
+                        end = archive._utc(clock())
                     slots.stage(session, program_id, capture, at=end)
                 if program.state == 'pending':
                     autonomous.finish(session, program_id, started_at=program.staged_at, ended_at=clock())

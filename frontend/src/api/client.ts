@@ -66,7 +66,7 @@ export type StreamEvent = { event: string; data: unknown }
  * POST 并逐个读取后端 SSE 事件（event/data 两行一组）。开始推送前的错误按 HTTP 状态处理，
  * 之后的错误由后端以 error 事件给出。超时从发出请求算起，覆盖整个回答。
  */
-export async function postStream(path: string, body: unknown, timeoutMs: number, onEvent: (item: StreamEvent) => void): Promise<string | null> {
+export async function postStream(path: string, body: unknown, timeoutMs: number, onEvent: (item: StreamEvent) => void, signal?: AbortSignal, onTrace?: (id: string) => void): Promise<string | null> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
   let trace: string | null = null
@@ -74,11 +74,12 @@ export async function postStream(path: string, body: unknown, timeoutMs: number,
     const response = await fetch(`/api/v1${path}`, {
       method: 'POST',
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       headers: { Accept: 'text/event-stream', 'Content-Type': 'application/json' },
       cache: 'no-store',
     })
     trace = traceHeader(response)
+    if (trace && response.ok) onTrace?.(trace)
     if (!response.ok) {
       const detail: unknown = await response.json().catch(() => null)
       if (typeof detail === 'object' && detail !== null && 'detail' in detail) {
@@ -109,6 +110,7 @@ export async function postStream(path: string, body: unknown, timeoutMs: number,
     }
     return trace
   } catch (error) {
+    if (signal?.aborted) throw new TraceError('已停止接收，服务商可能已计费。未自动重发。', trace)
     if (controller.signal.aborted) throw new TraceError('等待回答超时，未自动重试。中转站可能已经计费，请稍后手动重试。', trace)
     if (error instanceof TypeError) throw new TraceError(trace ? '与后端的连接中断，本次回答未完成，请手动重试。' : '无法连接后端，请确认后端正在运行。', trace)
     if (error instanceof SyntaxError) throw new TraceError('后端推送的数据格式不正确，本次回答未完成。', trace)

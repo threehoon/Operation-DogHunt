@@ -15,6 +15,14 @@ from .sampling import BOOK, OFFSETS, instant
 from .sandbox import read_history
 
 
+class ReplayMismatch(ValueError):
+    """A registered lock cannot be reproduced from its frozen inputs."""
+
+    def __init__(self, day):
+        super().__init__('locked prediction or snapshot does not replay')
+        self.day = day
+
+
 def _latest(directory, prefix):
     files = sorted(directory.glob(f'{prefix}-*.json'))
     if not files:
@@ -151,7 +159,7 @@ def _audit_locks(directory, history, versions, targets, attempts):
                 or replay['prediction'] != capture['prediction']
                 or any(v != evidence.get(k) for k, v in replay['evidence'].items() if k != 'sources')
                 or any(replay['evidence']['sources'][k] != sources[k] for k in ('schedule', 'odds'))):
-            raise ValueError('locked prediction or snapshot does not replay')
+            raise ReplayMismatch(version['game']['date_et'])
         locks.append(dict(game_id=version['game_id'], rev=rev, offset=offset, recorded=slot['recorded'],
                           event_id=evidence['event_id'], snapshot_sha256=settle.digest(capture),
                           sources={k: v.get('sha256') for k, v in sources.items() if not v['reason']},

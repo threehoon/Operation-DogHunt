@@ -169,5 +169,5 @@ def strength_context(record: dict | None, events: list[OddsEvent]) -> dict:
     return result
 
 
-def log_refresh() -> None:
-    applog.run_step(logger, "整季比分", refresh_season)
+def log_refresh() -> dict:
+    return applog.run_step(logger, "整季比分", refresh_season)

@@ -1,5 +1,5 @@
 // 聊天页内部用的一轮发言：在接口的 role / content 之外，多记一点只用于显示的信息。
-import type { AnalysisCard, ChatMessage } from '@/types/api'
+import type { AnalysisCard, ChatMessage, ChatOutlook } from '@/types/api'
 
 /** 一次工具调用：回答过程中实时显示，完整回答里随 meta 一起留下。 */
 export interface ToolRun {
@@ -29,10 +29,11 @@ export interface Turn extends ChatMessage {
   }
   /** 服务端算好的分析卡，显示在回答正文上方；示例对话和旧回答没有。 */
   analysis?: AnalysisCard[]
+  outlook?: ChatOutlook
 }
 
 /** 选场时附在用户问题末尾的标记；显示时拆出来做成一个标签，发给后端的内容保持原样。 */
 export const SELECTION_MARK = '\n\n本次选场：'
 
-/** 同一轮对话最多提问的次数，与后端的消息条数限制一致。 */
+/** 每次请求最多携带的历史轮数，另外保留本次提问。 */
 export const MAX_QUESTIONS = 20

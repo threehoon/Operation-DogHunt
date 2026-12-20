@@ -10,10 +10,12 @@ from time import monotonic
 
 from app.core import applog
 from app.integrations.odds import PROJECT_ROOT, odds_tool
-from app.schemas.odds import OddsBoard, OddsBookmaker, OddsEvent, OddsMarket, OddsOutcome
+from app.schemas.odds import OddsBoard, OddsBookmaker, OddsEvent, OddsExtras, OddsMarket, OddsOutcome
 from app.services.odds import injuries, schedule, season, team_stats
 
 SNAPSHOT_ROOT = PROJECT_ROOT / "data" / "odds"
+EXTRAS_FILE = "extras-status.json"
+EXTRAS_STEPS = (("schedule", "赛程"), ("injuries", "伤病"), ("team_stats", "球队效率"), ("season", "整季比分"))
 STALE_SECONDS = 15 * 60
 REFRESH_COOLDOWN = 60
 _refresh_lock = Lock()
@@ -95,13 +97,34 @@ def build_board(snapshot: dict, now: datetime | None = None) -> OddsBoard:
                      stale=stale, message=message, events=events, quota=quota)
 
 
+def _extras_path(root: Path | None = None) -> Path:
+    return (root or SNAPSHOT_ROOT) / EXTRAS_FILE
+
+
+def _save_extras(state: dict, root: Path | None = None) -> None:
+    path = _extras_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    temp.replace(path)
+
+
+def read_extras(root: Path | None = None) -> OddsExtras | None:
+    try:
+        return OddsExtras.model_validate(json.loads(_extras_path(root).read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def read_board(root: Path | None = None) -> OddsBoard:
     """不跳过损坏的新快照去静默显示更旧的数据。"""
     try:
         paths = sorted((root or SNAPSHOT_ROOT).glob("*/snapshot.json"), reverse=True)
         if not paths:
             return OddsBoard(status="unavailable", message="还没有保存的盘口数据，点击更新盘口获取一次。")
-        return build_board(json.loads(paths[0].read_text(encoding="utf-8")))
+        board = build_board(json.loads(paths[0].read_text(encoding="utf-8")))
+        board.extras = read_extras(root)
+        return board
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return OddsBoard(status="unavailable", message="最新盘口文件无法读取，请手动更新；没有用旧数据冒充当前数据。")
 
@@ -146,34 +169,72 @@ def refresh_board() -> OddsBoard:
         # 盘口已保存；赛程、比分和伤病是可选资料，放到后台取，失败只记日志，不影响这次更新的结果。
         applog.event(logger, "odds.saved", f"盘口已保存 {len(board.events)} 场", events=len(board.events))
         start_extras(board.events)
+        board.extras = read_extras()
         return board
     finally:
         _refresh_lock.release()
 
 
-def start_extras(events: list[OddsEvent]) -> Thread | None:
-    """赛程与比分（BALLDONTLIE，最多 4 页）、伤病（DunkAPI，约 4 小时最多一次）、球队效率（DunkAPI，约 20 小时最多一次）
+def start_extras(events: list[OddsEvent], root: Path | None = None) -> Thread | None:
+    """赛程与比分（BALLDONTLIE，最多 4 页）、伤病（NBA 官方优先，DunkAPI 备用约 4 小时最多一次）、球队效率（DunkAPI，约 20 小时最多一次）
     和整季比分（BALLDONTLIE，约 6 小时最多一次，首次全季翻页受每分钟 5 次限制可能要几分钟）合计远超前端更新的 25 秒超时，所以不等它们。
 
     上一轮还没结束时跳过本次，避免重复请求触发 BALLDONTLIE 每分钟 5 次的限制。整季比分最慢，放在最后。返回线程只为测试等待。
+    每一步的结果（含失败原因）写入 extras-status.json，由 /api/v1/odds 返回给前端，也供聊天分析卡披露赛程刷新失败。
     """
     if not _extras_lock.acquire(blocking=False):
         logger.info("上一轮赛程与伤病更新还没结束，本次跳过")
         return None
 
+    state: dict = {
+        "status": "running", "started_at": odds_tool.iso(datetime.now(timezone.utc)), "finished_at": None,
+        "steps": {key: {"status": "pending", "message": "", "at": None} for key, _ in EXTRAS_STEPS},
+    }
+    try:
+        _save_extras(state, root)
+    except OSError as exc:
+        logger.warning("后台取数状态无法保存", exc_info=exc)
+
     # 线程不继承 contextvars：先取下触发它的请求编号，在线程里用自己的编号并记下来源。
     parent = applog.current_trace()
+
+    def save_state() -> None:
+        try:
+            _save_extras(state, root)
+        except OSError as exc:
+            logger.warning("后台取数状态无法保存", exc_info=exc)
 
     def run() -> None:
         with applog.trace(applog.new_trace_id(task=True), parent=parent):
             started = monotonic()
             applog.event(logger, "task.start", "后台取数开始：赛程、伤病、球队效率、整季比分", task="odds-extras")
             try:
-                schedule.log_refresh(events)
-                injuries.log_refresh(events)
-                team_stats.log_refresh()
-                season.log_refresh()
+                calls = {
+                    "schedule": lambda: schedule.log_refresh(events),
+                    "injuries": lambda: injuries.log_refresh(events),
+                    "team_stats": lambda: team_stats.log_refresh(),
+                    "season": lambda: season.log_refresh(),
+                }
+                for key, label in EXTRAS_STEPS:
+                    try:
+                        outcome = calls[key]()
+                    except Exception as exc:  # run_step 内部已兜底，这里防止被替换的实现或状态写入异常中断后续步骤
+                        applog.event(logger, "task.step", f"{label}未更新：意外错误", level=logging.WARNING,
+                                     error=exc, step=label, status="failed")
+                        outcome = {"step": label, "status": "failed", "message": f"{label}未更新：意外错误"}
+                    if isinstance(outcome, dict) and outcome.get("status") in ("done", "skipped", "failed"):
+                        step = {"status": outcome["status"], "message": str(outcome.get("message") or "")}
+                    else:
+                        # 兼容测试里替换 log_refresh、没有返回统一结构的情况：不伪造失败，按已完成记录。
+                        step = {"status": "done", "message": outcome if isinstance(outcome, str) else ""}
+                    state["steps"][key] = {**step, "at": odds_tool.iso(datetime.now(timezone.utc))}
+                    save_state()
             finally:
+                statuses = [item["status"] for item in state["steps"].values()]
+                failed = statuses.count("failed")
+                state["status"] = "ok" if failed == 0 else "partial" if failed < len(statuses) else "failed"
+                state["finished_at"] = odds_tool.iso(datetime.now(timezone.utc))
+                save_state()
                 _extras_lock.release()
                 ms = round((monotonic() - started) * 1000)
                 applog.event(logger, "task.end", f"后台取数结束（{ms / 1000:.1f}s）", task="odds-extras", ms=ms)
