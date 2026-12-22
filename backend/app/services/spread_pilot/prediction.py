@@ -70,21 +70,33 @@ def prepare(odds: Snapshot, season: Snapshot | None, event_id: str, book: str, n
     }
 
 
-def prospective_record(prepared: dict, now: datetime) -> dict:
+def prospective_issues(prepared: dict, now: datetime) -> list[tuple[str, str]]:
+    """锁定合规判据的唯一出处：CLI 抛错与网页提示都从这里取，避免两处规则漂移。"""
     cutoff = timestamp(prepared["cutoff_at"])
-    if not cutoff <= now <= cutoff + LOCK_WINDOW:
-        raise ValueError("freeze only between 60 and 45 minutes before tipoff")
-    if timestamp(prepared["as_of"]) != cutoff:
-        raise ValueError("re-read sources after the analysis cutoff before freezing")
     odds_completion = prepared["sources"]["odds"]["capture_completed_at"]
-    if not odds_completion:
-        raise ValueError("freeze needs a verified odds capture completion time")
-    if not cutoff - QUOTE_WINDOW <= timestamp(odds_completion) <= cutoff:
-        raise ValueError("freeze needs an odds capture between 75 and 60 minutes before tipoff")
     season = prepared["sources"]["season"]
-    if not season or not season["capture_completed_at"] or timestamp(season["capture_completed_at"]) > cutoff:
-        raise ValueError("freeze needs a verified season capture completed by the cutoff")
-    if prepared["score_game_id"] is None:
-        raise ValueError("freeze needs this regular-season game confirmed by the pregame season snapshot")
+    checks = (
+        (not cutoff <= now <= cutoff + LOCK_WINDOW, "outside_lock_window",
+         "freeze only between 60 and 45 minutes before tipoff"),
+        (timestamp(prepared["as_of"]) != cutoff, "sources_not_reread",
+         "re-read sources after the analysis cutoff before freezing"),
+        (not odds_completion, "odds_capture_unknown",
+         "freeze needs a verified odds capture completion time"),
+        (odds_completion is not None and not cutoff - QUOTE_WINDOW <= timestamp(odds_completion) <= cutoff,
+         "odds_capture_outside_window",
+         "freeze needs an odds capture between 75 and 60 minutes before tipoff"),
+        (not season or not season["capture_completed_at"] or timestamp(season["capture_completed_at"]) > cutoff,
+         "season_capture_missing",
+         "freeze needs a verified season capture completed by the cutoff"),
+        (prepared["score_game_id"] is None, "game_not_confirmed",
+         "freeze needs this regular-season game confirmed by the pregame season snapshot"),
+    )
+    return [(code, message) for failed, code, message in checks if failed]
+
+
+def prospective_record(prepared: dict, now: datetime) -> dict:
+    issues = prospective_issues(prepared, now)
+    if issues:
+        raise ValueError(issues[0][1])
     return {**{k: v for k, v in prepared.items() if k != "diagnostic"},
             "cohort": "prospective", "frozen_at": now.isoformat()}

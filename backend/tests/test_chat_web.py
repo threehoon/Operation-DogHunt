@@ -212,11 +212,18 @@ class BudgetTests(unittest.TestCase):
 
     def test_rules_carry_the_versioned_web_limits(self):
         text = agent.rules(settings(chat_agent_max_tool_calls=7, chat_agent_max_web_calls=2))
-        self.assertTrue(text.startswith("# chat_agent_v2"))
+        self.assertTrue(text.startswith(f"# {agent.version()}"))
         self.assertIn("最多调用 7 次", text)
         self.assertIn("最多联网 2 次", text)
         self.assertNotIn("{max_web_calls}", text)
         self.assertIn("赔率预测、让分推荐、社交媒体传言", text)
+
+    def test_web_results_are_not_cited_in_the_answer(self):
+        """联网结果只用于判断：规则里不能再要求写来源、等级、抓取时间和链接。"""
+        text = agent.rules(settings())
+        self.assertIn("不写进回答", text)
+        self.assertNotIn("A 级｜", text)
+        self.assertNotIn("抓取时间]", text)
 
 
 class TranscriptTests(unittest.TestCase):

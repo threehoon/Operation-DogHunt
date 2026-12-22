@@ -76,7 +76,11 @@ interface SpreadPilotSummary {
   simulation: { units_per_lean: number; net_units: number | null; return_on_staked_units: number | null }
 }
 
+export type SpreadPilotScoreStatus = 'before_tipoff' | 'no_recent_snapshot' | 'awaiting_final' | 'ready' | 'needs_review'
+
 export interface SpreadPilotLedger {
+  score_status?: Record<string, SpreadPilotScoreStatus>
+  score_snapshot_at?: string | null
   book: string
   method_version: string
   records: SpreadPilotRecord[]
@@ -87,4 +91,52 @@ export interface SpreadPilotLedger {
   }[]
   summary: SpreadPilotSummary
   freeze_coverage: { planned: number; frozen: number; rate: number | null }
+  /** 清单外的锁定记录：不进正式指标，只作诊断。 */
+  diagnostics?: { unplanned: number; time_conflict: number }
+}
+
+/** 网页候选清单里的一场：phase 决定能不能现在锁定。 */
+export interface SpreadPilotCandidate {
+  event_id: string
+  home: string
+  away: string
+  starts_at: string
+  game_day: string
+  phase: 'waiting' | 'ready' | 'blocked' | 'closed' | 'frozen'
+  blocked: string[]
+  blocked_text: string[]
+  cutoff_at: string | null
+  capture_opens_at: string | null
+  lock_closes_at: string | null
+  estimate: SpreadPilotPrediction['estimate']
+  quote: SpreadPilotPrediction['quote']
+  decision: SpreadPilotPrediction['decision'] | null
+  sources?: SpreadPilotPrediction['sources']
+}
+
+export interface SpreadPilotCandidates {
+  book: string
+  method_version: string
+  now: string
+  today: string
+  odds_day: string | null
+  season_day: string | null
+  season_through: string | null
+  plan_blocked: string | null
+  plan_blocked_text: string | null
+  odds: SpreadPilotSource | null
+  season: SpreadPilotSource | null
+  reasons: string[]
+  reasons_text: string[]
+  /** 今天的清单是否已保存；网页只允许在保存清单后锁定。 */
+  plan_saved: boolean
+  events: SpreadPilotCandidate[]
+}
+
+export interface SpreadPilotPlan {
+  game_day: string
+  book: string
+  method_version: string
+  planned_at: string
+  games: SpreadPilotPlanGame[]
 }
