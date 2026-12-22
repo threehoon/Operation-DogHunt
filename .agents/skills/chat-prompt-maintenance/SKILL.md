@@ -5,7 +5,7 @@ description: 维护首页聊天助手的提示词文件（backend/app/prompts/ch
 
 # 维护聊天提示词
 
-提示词改了就要留下记录：哪个版本、为什么改、改了什么。本 Skill 负责补齐这些记录，不决定提示词写什么。设计依据见 `docs/design/聊天预测提示词设计文档.md` 第 8、9 节。
+提示词改了就要留下记录：哪个版本、为什么改、改了什么。本 Skill 负责补齐这些记录，不决定提示词写什么。现行分析与维护边界见[篮球数据分析师开发文档](../../../docs/plans/2026-12-14-篮球数据分析师策略框架与开发文档.md#decision)。
 
 Skill 只在被调用时运行，不监听文件。漏记录的修改会让 `test_chat.py` 的 `test_repository_prompts_are_recorded` 失败，那时再调用即可。
 
@@ -19,7 +19,7 @@ Skill 只在被调用时运行，不监听文件。漏记录的修改会让 `tes
 
 都在 `backend/app/prompts/chat/`：
 
-- `modules/{模块}/chat_{模块}_v{n}.md`：提示词，第一行 `# chat_{模块}_v{n}` 和文件名相同，文件夹名和模块名相同。模块按顺序为 role、sources、odds、method、output。新版本放进同一个模块文件夹。
+- `modules/{模块}/chat_{模块}_v{n}.md`：提示词，第一行 `# chat_{模块}_v{n}` 和文件名相同，文件夹名和模块名相同。模块按顺序为 role、sources、odds、method、knowledge、output。新版本放进同一个模块文件夹。
 - `versions.lock.json`：当前版本 `active`、各版本哈希与字数、静态提示词哈希，按版本名登记。只用命令生成，不手改。
 - `records/CHANGELOG.md`、`records/issues.md`、`eval/eval_cases.md`：改版记录、问题记录、回归问题集。格式写在各文件开头，照格式追加。回归用的固定快照在 `eval/snapshots/`。
 - `README.md`：当前版本表，要和 `active` 一致。
@@ -30,7 +30,7 @@ Skill 只在被调用时运行，不监听文件。漏记录的修改会让 `tes
 .venv/bin/python -m app.services.chat.prompt check
 ```
 
-切换版本前读取 `versions.lock.json` 的 `active`，按 role、sources、odds、method、output 的顺序保留未改模块，仅将本次改动模块替换为已确认的新版本名，再运行 `.venv/bin/python -m app.services.chat.prompt lock --active` 并传入这五个实际名称。不复制固定的旧版本示例，以免把其他模块回退。
+切换版本前读取 `versions.lock.json` 的 `active`，按 role、sources、odds、method、knowledge、output 的顺序保留未改模块，仅将本次改动模块替换为已确认的新版本名，再运行 `.venv/bin/python -m app.services.chat.prompt lock --active` 并传入这六个实际名称。不复制固定的旧版本示例，以免把其他模块回退。
 
 `lock` 会登记新文件、切换 `active`、重算哈希；已登记版本的内容变了，它会拒绝执行。
 
@@ -51,7 +51,7 @@ Skill 只在被调用时运行，不监听文件。漏记录的修改会让 `tes
    - 对应的 `issues.md` 条目状态改为“已改版（新版本号）”。
    - 这次是修复某个问题时，把触发问题的提问按格式加进 `eval_cases.md`，来源写问题编号。
    - `README.md` 的版本表改成新的 `active`。
-6. **检查内容**：通读当前五个版本，找出新规则和其他模块矛盾的地方，以及重复或已过时的规则；字数比上一版明显增加时指出可合并的规则。只报告，不替用户改提示词内容。
+6. **检查内容**：通读当前六个版本，找出新规则和其他模块矛盾的地方，以及重复或已过时的规则；字数比上一版明显增加时指出可合并的规则。只报告，不替用户改提示词内容。
 7. **跑离线测试**：在 `backend/` 工作目录运行 `.venv/bin/python -m unittest discover -s tests -v`，结果原样报告；`check` 必须通过。UMA 中通过已发现的对应 `coding_check` 检查留存证据；工具或环境不可用时明确报告未运行及原因，不假报通过。
 8. **列出回归用例**：从 `eval_cases.md` 选出核心用例和与改动模块相关的用例。真实模型调用会产生费用，只列出，不执行，除非用户明确要求。
 9. **同步代码地图**：加载 `codebase-map`（已加载则沿用），先读 `CODEBASE.md` 确认当前聊天模块子块，再更新提示词相关内容和父块摘要，不硬编码已拆分前的后端子块路径；接口、数据源等其他模块仅在确实受影响时同步。

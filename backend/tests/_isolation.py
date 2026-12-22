@@ -6,6 +6,7 @@
   DOGHUNT_MEMORY_MODE=on，离线测试也不会连真实库或加载模型。召回相关测试在用例里单独打开。
 """
 
+import atexit
 import os
 import sys
 import tempfile
@@ -26,7 +27,9 @@ async def _async_offline_only(self, request):
 httpx.HTTPTransport.handle_request = _offline_only
 httpx.AsyncHTTPTransport.handle_async_request = _async_offline_only
 
-TEMP_ROOT = tempfile.mkdtemp(prefix="doghunt-test-logs-")
+_temp_root = tempfile.TemporaryDirectory(prefix="doghunt-test-logs-")
+atexit.register(_temp_root.cleanup)
+TEMP_ROOT = _temp_root.name
 TEST_DATABASE_PATH = Path(TEMP_ROOT) / "test.db"
 TEST_DATABASE_URL = f"sqlite:///{TEST_DATABASE_PATH}"
 

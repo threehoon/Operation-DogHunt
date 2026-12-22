@@ -42,20 +42,23 @@ BAD_PORT_URL = "postgresql+psycopg://doghunt:BadPortPass42@127.0.0.1:notaport/do
 def use_database(url: str, **extra_env: str):
     """临时改用另一个连接串；退出时恢复隔离的测试库。"""
     env = {"DOGHUNT_DATABASE_URL": url, **extra_env}
-    with patch.dict(os.environ, env):
-        get_settings.cache_clear()
-        db_session.dispose_engine()
-        try:
-            yield
-        finally:
+    try:
+        with patch.dict(os.environ, env):
+            get_settings.cache_clear()
             db_session.dispose_engine()
-    # 环境变量已恢复，再清一次，让后面的测试读回隔离配置。
-    get_settings.cache_clear()
+            try:
+                yield
+            finally:
+                db_session.dispose_engine()
+    finally:
+        get_settings.cache_clear()
 
 
-def temp_sqlite_url() -> str:
-    folder = tempfile.mkdtemp(prefix="doghunt-test-db-")
-    return f"sqlite:///{Path(folder) / 'db.sqlite'}"
+@contextmanager
+def temp_sqlite(**extra_env: str):
+    with tempfile.TemporaryDirectory(prefix="doghunt-test-db-") as folder:
+        with use_database(f"sqlite:///{Path(folder) / 'db.sqlite'}", **extra_env):
+            yield
 
 
 class DatabaseUrlTests(unittest.TestCase):
@@ -108,7 +111,7 @@ class IsolationTests(unittest.TestCase):
 
     def test_real_env_file_does_not_reach_real_database(self):
         """.env 里写了真实库、真实密码和 MEMORY_MODE=on，离线测试仍只用临时 SQLite，也不打开 psycopg 连接。"""
-        folder = Path(tempfile.mkdtemp(prefix="doghunt-test-env-"))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="doghunt-test-env-")))
         env_file = folder / ".env"
         env_file.write_text(
             "DOGHUNT_DATABASE_URL=postgresql+psycopg://doghunt:RealPass999@127.0.0.1:5432/doghunt\n"
@@ -141,15 +144,11 @@ class IsolationTests(unittest.TestCase):
 
 class UTCDateTimeTests(unittest.TestCase):
     def setUp(self):
-        self.ctx = use_database(temp_sqlite_url())
-        self.ctx.__enter__()
+        self.enterContext(temp_sqlite())
         self.metadata = MetaData()
         self.table = Table("t_time", self.metadata, Column("id", Integer, primary_key=True),
                            Column("at", UTCDateTime, nullable=True))
         self.metadata.create_all(db_session.get_engine())
-
-    def tearDown(self):
-        self.ctx.__exit__(None, None, None)
 
     def test_round_trip_returns_utc_aware(self):
         beijing = datetime(2026, 11, 16, 23, 30, tzinfo=timezone(timedelta(hours=8)))
@@ -179,17 +178,13 @@ class UTCDateTimeTests(unittest.TestCase):
 
 class SessionTests(unittest.TestCase):
     def setUp(self):
-        self.ctx = use_database(temp_sqlite_url())
-        self.ctx.__enter__()
+        self.enterContext(temp_sqlite())
         metadata = MetaData()
         self.parent = Table("t_parent", metadata, Column("id", Integer, primary_key=True))
         self.child = Table("t_child", metadata, Column("id", Integer, primary_key=True),
                            Column("parent_id", ForeignKey("t_parent.id", ondelete="CASCADE")),
                            Column("name", String(20)))
         metadata.create_all(db_session.get_engine())
-
-    def tearDown(self):
-        self.ctx.__exit__(None, None, None)
 
     def test_commit_and_rollback(self):
         with db_session.session_scope() as s:
@@ -256,7 +251,7 @@ class PostgresEngineOptionsTests(unittest.TestCase):
 
 class MigrationTests(unittest.TestCase):
     def test_upgrade_downgrade_upgrade_on_empty_sqlite(self):
-        with use_database(temp_sqlite_url()):
+        with temp_sqlite():
             config = Config(str(BACKEND_ROOT / "alembic.ini"))
             config.attributes["configure_logger"] = False
             root = logging.getLogger()
@@ -282,7 +277,7 @@ class StorageHealthTests(unittest.TestCase):
         return response.json()
 
     def test_ok_on_sqlite_without_migration(self):
-        with use_database(temp_sqlite_url()):
+        with temp_sqlite():
             body = self.request()
         self.assertEqual(body["status"], "ok")
         self.assertEqual(body["database"]["status"], "ok")
@@ -305,7 +300,7 @@ class StorageHealthTests(unittest.TestCase):
 
     def test_error_message_is_redacted_even_if_driver_echoes_password(self):
         applog.register_secret("EchoedPass777")
-        with use_database(temp_sqlite_url()), \
+        with temp_sqlite(), \
                 patch.object(db_session, "get_engine", side_effect=RuntimeError("bad EchoedPass777 here")):
             status = db_session.check_database()
         self.assertFalse(status.ok)
@@ -321,7 +316,7 @@ class StorageHealthTests(unittest.TestCase):
         self.assertNotIn("BadPortPass42", str(body))
 
     def test_query_error_after_connect_is_down_not_unmigrated(self):
-        with use_database(temp_sqlite_url()), \
+        with temp_sqlite(), \
                 patch.object(db_session, "inspect", side_effect=OperationalError("SELECT", {}, Exception("lost"))):
             status = db_session.check_database()
         self.assertFalse(status.ok)
@@ -363,7 +358,7 @@ class StartupCheckTests(unittest.TestCase):
         self.assertNotIn("S3cretForTest", joined)
 
     def test_database_ok_logs_info(self):
-        with use_database(temp_sqlite_url(), DOGHUNT_DB_STARTUP_CHECK="true"), \
+        with temp_sqlite(DOGHUNT_DB_STARTUP_CHECK="true"), \
                 self.assertLogs("app.main", level=logging.INFO) as logs:
             self.run_lifespan()
         self.assertIn("数据库可连接", "\n".join(logs.output))
@@ -371,7 +366,7 @@ class StartupCheckTests(unittest.TestCase):
     def test_slow_database_does_not_block_startup(self):
         def slow():
             time.sleep(1.5)
-        with use_database(temp_sqlite_url(), DOGHUNT_DB_STARTUP_CHECK="true"), \
+        with temp_sqlite(DOGHUNT_DB_STARTUP_CHECK="true"), \
                 patch("app.main.check_database", side_effect=slow), \
                 self.assertLogs("app.main", level=logging.WARNING) as logs:
             elapsed = self.run_lifespan()
@@ -379,7 +374,7 @@ class StartupCheckTests(unittest.TestCase):
         self.assertIn("秒内没有响应", "\n".join(logs.output))
 
     def test_shutdown_disposes_engine(self):
-        with use_database(temp_sqlite_url(), DOGHUNT_DB_STARTUP_CHECK="true"):
+        with temp_sqlite(DOGHUNT_DB_STARTUP_CHECK="true"):
             self.run_lifespan()
             self.assertFalse(db_session.engine_created())
 

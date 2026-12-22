@@ -1,5 +1,24 @@
 # 注单记录页验收记录
 
+## 2026-12-20｜聊天结果卡的逐场依据
+
+`frontend/doghunt/chat` 设计上下文 `f6f424341057bbb1a6d1b23c03139ae2acbfe97cfda0f3da812b5a80d014fab1`，dev `a7cbe93` 加工作区。沿用暗色工作台。Browser plugin not available，使用已有 Playwright 1.62.1，隔离挂载 ResultCard，用用户提供比分与模拟主判，Enter 展开查看分析依据，未请求报告。另点归档模拟 404，复算仍可见。1100×920 和 375×920 减少动效，检查无横溢及展开脚本错误，核对短样本、单项、错场与 0.25 取偶。临时截图 `/tmp/doghunt-proof.UxLju2/1100.png`、`/tmp/doghunt-proof.UxLju2/375.png`，没有验证线上模型、真实归档及真机。
+
+## 2026-12-19｜今日预测单一开放日与等待态
+
+- 目标：`/predictions` 今日预测页沿用现有 DogHunt 暗色工作台、`AppShell`、侧栏/底部导航与共用令牌，不另起视觉体系；后端增补迁移 `0014`、`forecast_daily_progress` 单例和官方终场核实推进语义。
+- 设计上下文指纹：`06d3e576409158af99a723f7e0094a95bed3a29cda657526f6fb7c4301fa6c0a`（`frontend` 源码指纹）。实现版本：`dev` 基线 `dc63753` 加工作区未提交改动，未提交 Git、未部署 Docker。
+- 功能与接口核对：`Routes` 仅返回当前开放预测日，`day` 只允许当前开放日；等待开放日返回 `phase=waiting`、`day=null`、`games=[]` 及原因/核实进度；过去未核实日期阻塞推进，不回填或跳过；全部官方终场核实后锁行推进。默认 `FORECAST_DAILY_AUTO=false` 不调用模型、不写现金账本。
+- 浏览器证据：连接隔离 API 与当前开发前端，从 `/welcome` 进入 `/predictions`，默认 544px 窄屏核对真实开放日 2026-12-19 的 4 场比赛（`PredictionGameCard` 各一张，无重复渲染）；等待态显示进度/原因且不展示旧比赛；显式旧日期返回 409 后页面恢复，无控制台错误与页面横向溢出。未点击会取数或消耗模型预算的操作，未做 1280+ 桌面宽度验收，未采集新截图归档。
+- 自动验证：后端离线 `Ran 1054 tests` / `OK (skipped=54)`；真实 PostgreSQL 集成 `test_wagers_postgres.py` 44 项中 42 项通过，2 项既有失败（`test_research_and_cash_corrections_do_not_change_each_other`、`test_stream_to_wager_and_final_without_trace_files`）与本轮无关；前端此前 `type-check`、`check:components`、`check:focus`、`build` 通过。完整细节见[本日交接](../../docs/handoff/2026-12-19-今日预测页与每日自动调度.md)。
+- 未决与限制：真实自动调度窗口、模型复核、预算扣减和真实采样未验收；Docker 未部署本功能（日常库仍为 `0013`）。首次无赛程覆盖时 fail-closed 不自动取数；关停超时仅释放引擎不强制终止在途线程；取数 503 不写尝试时间仍可能重试；AI 槽首次登记时若配置未启用会保持 `disabled`，`tickSummary` 可能显示原始枚举。
+
+## 2026-12-16｜注单结果自动计入个人战绩
+
+- `dev` 基线 `dc63753` 加工作区；设计上下文 `b903525d57cd3903b3a49375f561042ee0787e3e6cd250572f7d4551e3630f51`。复用现有暗色工位、指标按钮、筛选及明细抽屉。日常 Docker `127.0.0.1:5173` 的 `/statistics?tab=personal` 与 `/records` 已核对。
+- Browser plugin not available，改用本机缓存 Playwright 1.62.1 / Chromium，预设已进入工作台的标签页，减少动效，仅 GET。1440×970 键盘打开命中率、核对 7 笔、模拟窗口 focus 重读保留纳入筛选、Esc 回焦；768×1000 查已核对净额 5 笔；375×812 筛选让分 2 赢 1 输、今日空态、昨日 1 赢 1 输，跳注单再返回保留筛选。另从综合概览进入个人战绩，逐笔明细默认纳入 7 笔；拦截一次概览请求模拟 503 后保留既有读数，点击重试恢复。未见页面横向溢出或脚本错误，控制台有 WebGL ReadPixels 性能提示。未测真机及读屏。
+- 临时截图目录 `/tmp/doghunt-link-check.j2b4NM/`（不入库）：`desktop.png` 显示 3 赢 4 输、42.86%、已核对 +13900.00、现金 0 笔；`mobile.png` 双列指标；`records.png` 7 笔已计战绩，2 笔现金待核对。七笔注单除派生统计字段外部署前后摘要相同。订正和撤回仅在临时 PostgreSQL 验证。
+
 - 目标：Operation DogHunt Vue `/records` 从「预测记录」改为手动注单台账。沿用现有深色工作台、`AppShell`、`SideDrawer` 与 `ui.css`，不新起视觉体系；正式列表只读 PostgreSQL 注单，原全场让分试点拆到 `/records/spread-pilot`。
 - 设计输入指纹：`5a618be2bc7a41f23e8fac45b9b766494805fe2e956d1a8aa55d5bd981009580`，实施前复核的 `frontend`/`doghunt` 指纹为 `97f20de8012fc51477d124c592a5a24b42ec35f4a313d1df136877ff08e0e403`。版本：`dev` 的 `6ebf937` 加 2026-12-12 未提交改动，不代表部署。
 - 功能证据：`npm run type-check`、`npm run build` 通过；`coding_check` 的组件导入与焦点检查通过；后端一次性 PostgreSQL 迁移 `0004` 的 7 个测试通过（升级/回滚/幂等/CAS/分页/重启）。

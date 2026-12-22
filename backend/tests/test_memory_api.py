@@ -31,14 +31,8 @@ def parse_time(value: str) -> datetime:
 
 class MemoryApiTests(unittest.TestCase):
     def setUp(self):
-        self.ctx = temp_database()
-        self.ctx.__enter__()
-        self.client = TestClient(create_app())
-        self.client.__enter__()
-
-    def tearDown(self):
-        self.client.__exit__(None, None, None)
-        self.ctx.__exit__(None, None, None)
+        self.enterContext(temp_database())
+        self.client = self.enterContext(TestClient(create_app()))
 
     def seed(self) -> dict[str, str]:
         base = datetime(2026, 11, 1, tzinfo=UTC)

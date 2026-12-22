@@ -36,17 +36,38 @@ MEMORY_TABLES = {"memory_parents", "memory_children", "memory_usage", "memory_ev
 @contextmanager
 def temp_database(create: bool = True, **extra_env: str):
     """临时 SQLite；create=True 时用 create_all 建表。退出时恢复隔离的测试库。"""
-    url = f"sqlite:///{Path(tempfile.mkdtemp(prefix='doghunt-test-memory-')) / 'db.sqlite'}"
-    with patch.dict(os.environ, {"DOGHUNT_DATABASE_URL": url, **extra_env}):
-        get_settings.cache_clear()
-        db_session.dispose_engine()
+    with tempfile.TemporaryDirectory(prefix="doghunt-test-memory-") as folder:
+        url = f"sqlite:///{Path(folder) / 'db.sqlite'}"
         try:
-            if create:
-                Base.metadata.create_all(db_session.get_engine())
-            yield url
+            with patch.dict(os.environ, {"DOGHUNT_DATABASE_URL": url, **extra_env}):
+                get_settings.cache_clear()
+                db_session.dispose_engine()
+                try:
+                    if create:
+                        Base.metadata.create_all(db_session.get_engine())
+                    yield url
+                finally:
+                    db_session.dispose_engine()
         finally:
-            db_session.dispose_engine()
-    get_settings.cache_clear()
+            get_settings.cache_clear()
+
+
+class TemporaryDatabaseTests(unittest.TestCase):
+    def test_cleanup_after_success_and_exception(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                original = os.environ["DOGHUNT_DATABASE_URL"]
+                try:
+                    with temp_database() as url:
+                        db = Path(url.removeprefix("sqlite:///"))
+                        self.assertTrue(db.is_file())
+                        if fail:
+                            raise RuntimeError("simulated test failure")
+                except RuntimeError as exc:
+                    self.assertTrue(fail)
+                    self.assertEqual(str(exc), "simulated test failure")
+                self.assertFalse(db.parent.exists())
+                self.assertEqual(os.environ["DOGHUNT_DATABASE_URL"], original)
 
 
 def schema_drift(connection) -> tuple[list, dict[str, tuple[set[str], set[str]]]]:
@@ -73,15 +94,11 @@ def add_child(session, parent_id: str, title: str = "先给结论", body: str = 
 
 class MemoryTestCase(unittest.TestCase):
     def setUp(self):
-        self.ctx = temp_database()
-        self.ctx.__enter__()
+        self.enterContext(temp_database())
         with db_session.session_scope() as s:
             repo.seed_parents(s)
             self.parent_ids = {p.key: p.id for p in repo.list_parents(s)}
         self.pid = self.parent_ids["output_pref"]
-
-    def tearDown(self):
-        self.ctx.__exit__(None, None, None)
 
 
 class ContentHashTests(unittest.TestCase):

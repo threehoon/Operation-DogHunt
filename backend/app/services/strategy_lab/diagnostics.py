@@ -14,6 +14,7 @@ RULES = (
     (('一方未列伤病',), 'INJURY_LIST','资料缺失','补双方赛前伤病名单'),
     (('需更新伤病',), 'INJURY_SOURCE','缺失或过期','补当时有效的双队伤病版本'),
     (('情景跨线',), 'SCENARIO','情景冲突','核对越线情景依据，不事后挑情景'),
+    (('压力测试跨线',), 'STRESS','情景披露','压力测试只披露，不参与否决'),
     (('扣除走盘后',), 'PRICE_EVIDENCE','证据不足','核对经验分布、非走盘样本及该侧十进制赔率'),
     (('滚动误差仅',), 'ERROR_SAMPLE','证据不足','增加赛前已完赛的独立滚动误差样本'),
     (('体能不对称',), 'REST','证据不足','核对休息差及经独立验证的体能修正'),
@@ -31,7 +32,7 @@ RULES = (
 
 MESSAGES = re.compile('|'.join((
     '盘口时间失效，请更新|该玩法报价过期或时间无法核实|出场或轮换影响待核：.+',
-    '一方未列伤病，需核实名单|需更新伤病|情景跨线：.+，对照 .+',
+    '压力测试跨线（仅披露，不参与否决）：.+，对照 .+|一方未列伤病，需核实名单|需更新伤病|情景跨线：.+，对照 .+',
     '扣除走盘后，经验频率的保守下界未超过赔率门槛|滚动误差仅 [0-9]+ 场，需至少 [0-9]+ 场',
     '体能不对称，尚无可靠修正|同档防守样本不足（主 [0-9]+ / 客 [0-9]+，每队至少 4 场）',
     '共识变动，需复核最新消息|双方各至少 8 场赛前完赛比分|完赛样本不足，无法独立估计',
@@ -67,8 +68,8 @@ def counts(rows):
 
 # One registered control revision. Replays of other self-consistent batches,
 # even from the same engine, are not the fixed control and must stay unavailable.
-CONTROL_RELATIVE = 'data/strategy_lab/v2-control-20261219-r3.json'
-CONTROL_ID = 'f61c4f66e970b91172ee96f4adadc2214bb320f17b5e41ef2f2427d8f73f20b9'
+CONTROL_RELATIVE = 'data/strategy_lab/v2-control-20261221-r4.json'
+CONTROL_ID = 'a019c0970ed04535d4466937632b14f5700cfad990f9384de006e07231bbb912'
 
 
 def verified_control(path):

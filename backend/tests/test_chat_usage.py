@@ -25,8 +25,7 @@ def archive(outcome="done", meta=None, started="2026-12-02T01:00:00+00:00", ende
 
 class ReportTests(unittest.TestCase):
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def dump(self, name, record):
         (self.dir / f"{name}.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")

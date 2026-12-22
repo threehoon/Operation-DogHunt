@@ -35,7 +35,7 @@ const lineResultLabels: Record<string, string> = {
 }
 const sideLabels: Record<string, string> = { home: '主队', away: '客队', over: '大分', under: '小分' }
 
-const isControl = computed(() => props.group.source === 'control_r3' || props.group.origin.source === 'r3_control')
+const isControl = computed(() => props.group.source === 'control_r4' || props.group.origin.source === 'r4_control')
 const identity = computed(() => props.group.identity)
 const num = (value: number | null | undefined, digits = 2) => value === null || value === undefined || !Number.isFinite(value) ? '—' : value.toFixed(digits)
 const signed = (value: number | null | undefined, digits = 2) => {
@@ -172,7 +172,7 @@ const originFile = computed(() => {
   <article class="analyst-report" :data-group-id="group.group_id">
     <header class="report-head">
       <div class="report-tags">
-        <span class="tag tag--info">{{ isControl ? '固定 r3 冻结回放' : group.source === 'daily' ? '日常预测归档' : '普通聊天归档' }}</span>
+        <span class="tag tag--info">{{ isControl ? '固定 r4 冻结回放' : group.source === 'daily' ? '日常预测归档' : '普通聊天归档' }}</span>
         <span class="tag tag--warn">仅历史展示 · 不是新推荐</span>
         <span v-if="isControl" class="tag">V2 重放与 V1 摘录分开</span>
       </div>
@@ -362,7 +362,7 @@ const originFile = computed(() => {
                 <td data-label="历史估分" class="mono">{{ section.historical_v1_excerpt.estimate.available ? num(section.market === 'spread' ? section.historical_v1_excerpt.estimate.margin : section.historical_v1_excerpt.estimate.total) : '未保存' }}</td>
                 <td data-label="平台报价">{{ section.historical_v1_excerpt.book ?? '快照未记录' }} · {{ bookQuoteText(section.historical_v1_excerpt) }}</td>
                 <td data-label="市场共识" class="mono">{{ section.historical_v1_excerpt.market_quote ? `${section.market === 'spread' ? '主队 ' + marketLine(section.historical_v1_excerpt.market_quote.consensus_home_point) : '总分 ' + marketLine(section.historical_v1_excerpt.market_quote.consensus_total)} · ${section.historical_v1_excerpt.market_quote.book_count ?? 0} 家` : '不可用' }}</td>
-                <td data-label="摘录说明">{{ section.historical_v1_excerpt.note ?? '原 r3 历史摘录，与 V2 独立。' }}</td>
+                <td data-label="摘录说明">{{ section.historical_v1_excerpt.note ?? '原 r4 历史摘录，与 V2 独立。' }}</td>
               </tr>
             </tbody>
           </table>

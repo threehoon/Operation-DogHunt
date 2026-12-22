@@ -374,5 +374,112 @@ class DisclosuresTests(unittest.TestCase):
         self.assertTrue(any("LeBron James" in item and "无法确认是否新近" in item for item in items))
 
 
+class DecisionGateTests(unittest.TestCase):
+    """压力测试只披露、不参与否决；中心情景跨线仍然阻断。"""
+
+    class Fit:
+        def __init__(self, scores):
+            self._scores = scores
+            self.errors = {TOTAL: [0.0] * 100, SPREAD: [0.0] * 100}
+
+        def predict(self, home, away):
+            return self._scores
+
+    def event(self):
+        from app.schemas.odds import OddsBookmaker, OddsEvent, OddsMarket, OddsOutcome
+        return OddsEvent(id="e1", commence_time="2026-12-21T00:00:00Z", home_team=HOME, away_team=AWAY,
+                         bookmakers=[OddsBookmaker(key="alpha", title="Alpha", markets=[
+                             OddsMarket(key="totals", updated_at="2026-12-20T23:00:00Z", outcomes=[
+                                 OddsOutcome(selection=OVER, point=220.0, price=1.91),
+                                 OddsOutcome(selection=UNDER, point=220.0, price=1.91)])])])
+
+    def decide(self, scenarios, blockers=()):
+        from app.services.match_analysis.decision import decide
+        return decide(self.event(), None, TOTAL, 220.0, self.Fit((115.0, 112.0)), scenarios, list(blockers))
+
+    def test_stress_crossing_does_not_veto_lean(self):
+        scenarios = [{"label": "攻防交叉 · 100 回合", "value": 226.0, "stress": False},
+                     {"label": "主队按对手限制命中率（每回合一投）", "value": 205.0, "stress": True}]
+        result = self.decide(scenarios)
+        self.assertEqual(result.status, "lean")
+        self.assertEqual(result.side, OVER)
+        self.assertIn("压力测试跨线（仅披露，不参与否决）", result.confidence_reason)
+        self.assertNotIn("情景跨线：", result.confidence_reason)
+
+    def test_core_crossing_still_vetoes_and_discloses_stress(self):
+        scenarios = [{"label": "近况攻守交叉", "value": 210.0, "stress": False},
+                     {"label": "主队按对手限制命中率（每回合一投）", "value": 205.0, "stress": True}]
+        result = self.decide(scenarios)
+        self.assertEqual(result.status, "pass")
+        self.assertIn("情景跨线：近况攻守交叉 210，对照 220", result.confidence_reason)
+        self.assertIn("压力测试跨线（仅披露，不参与否决）", result.confidence_reason)
+
+    def test_stress_disclosure_is_kept_when_other_blocker_stops_decision(self):
+        scenarios = [{"label": "主队按对手限制命中率（每回合一投）", "value": 205.0, "stress": True}]
+        result = self.decide(scenarios, ["出场或轮换影响待核：Someone"])
+        self.assertEqual(result.status, "pass")
+        self.assertIn("出场或轮换影响待核：Someone", result.confidence_reason)
+        self.assertIn("压力测试跨线（仅披露，不参与否决）", result.confidence_reason)
+
+
+class RotationGateTests(unittest.TestCase):
+    def make_db(self, directory, rows):
+        import sqlite3
+        path = Path(directory) / "player_history.sqlite3"
+        conn = sqlite3.connect(path)
+        conn.execute("create table player_games (player text, player_id text, minutes real, played integer)")
+        conn.executemany("insert into player_games values (?,?,?,?)", rows)
+        conn.commit()
+        conn.close()
+        return Path(directory)
+
+    def test_unique_name_uses_average_minutes_and_guards(self):
+        from app.services.match_analysis import rotation
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_db(directory, [("Bench Wing", "1", 12.0, 1), ("Bench Wing", "1", 16.0, 1),
+                                            ("Starter", "2", 32.0, 1), ("Same Name", "3", 10.0, 1),
+                                            ("Same Name", "4", 22.0, 1), ("DNP Only", "5", 30.0, 0)])
+            self.assertAlmostEqual(rotation.season_minutes("Bench  Wing", root), 14.0)
+            self.assertAlmostEqual(rotation.is_minor({"player": "Bench Wing", "status": "Questionable"}, root=root), 14.0)
+            self.assertIsNone(rotation.is_minor({"player": "Bench Wing", "status": "Out"}, root=root))
+            self.assertIsNone(rotation.is_minor({"player": "Starter", "status": "Questionable"}, root=root))
+            self.assertIsNone(rotation.is_minor({"player": "Same Name", "status": "Questionable"}, root=root))
+            self.assertIsNone(rotation.is_minor({"player": "Unknown", "status": "Questionable"}, root=root))
+            self.assertIsNone(rotation.is_minor({"player": "DNP Only", "status": "Questionable"}, root=root))
+            # 批次快照只保存普通字典：数据库改动或消失都不影响已固定的判断。
+            snapshot = rotation.build_index(root)
+            self.assertAlmostEqual(rotation.is_minor({"player": "Bench Wing", "status": "Questionable"}, snapshot), 14.0)
+            (root / "player_history.sqlite3").unlink()
+            self.assertAlmostEqual(rotation.is_minor({"player": "Bench Wing", "status": "Questionable"}, snapshot), 14.0)
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertIsNone(rotation.season_minutes("Bench Wing", Path(directory)))
+
+    def test_minor_pending_player_no_longer_blocks_and_is_disclosed(self):
+        from unittest.mock import patch
+        from app.services.match_analysis import cache, rotation
+        real = rotation.is_minor
+
+        def fake(player, index=None, root=None):
+            if player.get("player") == "Nuggets Wing C":
+                return 12.0
+            return real(player, index, root)
+
+        cache.clear()
+        with patch.object(rotation, "is_minor", fake):
+            card = SnapshotCardTests.payload(self)["analysis"]["s001-lal-den"]
+        self.assertNotIn("Nuggets Wing C", card["spread"]["confidence_reason"])
+        self.assertIn("出场或轮换影响待核：Lakers Guard A", card["spread"]["confidence_reason"])
+        self.assertTrue(any("按角色球员处理（不阻断）" in item and "Nuggets Wing C" in item
+                            for item in card["disclosures"]))
+
+
+class DiagnosticsStressRuleTests(unittest.TestCase):
+    def test_stress_disclosure_maps_to_its_own_gate(self):
+        from app.services.strategy_lab import diagnostics
+        choice = {"status": "pass", "confidence_reason": "出场或轮换影响待核：X；压力测试跨线（仅披露，不参与否决）：主队按对手限制命中率（每回合一投） 205，对照 220"}
+        gates = diagnostics.blockers(choice)
+        self.assertEqual(set(gates), {"ROTATION", "STRESS"})
+
+
 if __name__ == "__main__":
     unittest.main()

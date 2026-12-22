@@ -444,7 +444,7 @@ def finalize(group, market):
                 outcome = 'pending' if state in ('pending', 'not_started') else 'unknown'
             checks = track['market_quote']['checks']
             family = section['market'] + '_quote'
-            if group['source'] != 'control_r3':
+            if group['source'] != 'control_r4':
                 family = engine + '_' + family
             pairs.append((dict(source=family, state=checks['state'], on_time=checks.get('timing_state') == 'valid',
                                reasons=[] if checks['state'] == 'valid' else [checks['state']]),

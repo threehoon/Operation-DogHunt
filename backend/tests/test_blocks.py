@@ -46,12 +46,9 @@ SHARED = load_shared()
 
 class FileSelfCheckTests(unittest.TestCase):
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copytree(PROMPTS_DIR, self.dir / "prompts")
         self.blocks = self.dir / "prompts" / "blocks"
-
-    def tearDown(self):
-        shutil.rmtree(self.dir)
 
     def edit_schema(self, change):
         path = self.blocks / "strength_v2.schema.json"

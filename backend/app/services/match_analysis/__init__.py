@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timezone, timedelta
 
 from app.schemas.odds import OddsBoard, OddsEvent
-from app.services.match_analysis import cache, factors, forecast
+from app.services.match_analysis import cache, factors, forecast, rotation
 from app.services.match_analysis.card import SPREAD, TOTAL, Card
 from app.services.match_analysis.decision import decide, matchup
 from app.services.odds.board import EXTRAS_STEPS, parse_time, STALE_SECONDS
@@ -146,6 +146,7 @@ def analyze_event(event: OddsEvent, book: str | None, signal: dict, sections: di
         blockers.append('赛程未匹配')
     elif notes[0] and notes[0].points_to:
         blockers.append('体能不对称，尚无可靠修正')
+    minor: list[str] = []
     if not injuries or injuries.get('stale') or not injury:
         blockers.append('需更新伤病')
     else:
@@ -153,9 +154,19 @@ def analyze_event(event: OddsEvent, book: str | None, signal: dict, sections: di
             blockers.append("只有备用伤病名单，需核实本场报告")
         if any(not injury[k].get('listed') for k in ('home','away')):
             blockers.append('一方未列伤病，需核实名单')
-        pending = [p['player'] for k in ('home','away') for p in injury[k]['players']
-                   if p.get('status') != 'Available' and
-                   (p.get('status') != 'Out' or p.get('new_since_last_game') is not False)]
+        pending = []
+        for k in ('home','away'):
+            for p in injury[k]['players']:
+                if p.get('status') == 'Available':
+                    continue
+                if p.get('status') == 'Out' and p.get('new_since_last_game') is False:
+                    continue
+                # 只有能唯一对上球员历史库、且赛季场均不足阈值的待核角色球员才不阻断。
+                minutes = rotation.is_minor(p, sections.get('rotation'))
+                if minutes is not None:
+                    minor.append(f'{p["player"]}（场均 {minutes:.1f} 分钟）')
+                    continue
+                pending.append(p['player'])
         if pending:
             blockers.append('出场或轮换影响待核：'+'、'.join(pending))
     if now < tip:
@@ -197,6 +208,9 @@ def analyze_event(event: OddsEvent, book: str | None, signal: dict, sections: di
                 choice.confidence_reason = '；'.join(filter(None, (choice.confidence_reason, '该玩法报价过期或时间无法核实')))
         setattr(card, market, choice)
     card.disclosures = _disclosures(event, card, blockers, rest, injuries, injury, now, tip, raw.get('extras'))
+    if minor:
+        card.disclosures.append(f'出场待核但赛季场均不足 {rotation.ROTATION_MINUTES:g} 分钟，按角色球员处理（不阻断）：'
+                                + '、'.join(minor))
     return card
 
 

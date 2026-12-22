@@ -1,6 +1,6 @@
-"""Read-only reports for the frozen r3 strategy-lab control batch.
+"""Read-only reports for the frozen r4 strategy-lab control batch.
 
-The only data source is the fixed local r3 envelope.  Nothing here reads live
+The only data source is the fixed local r4 envelope.  Nothing here reads live
 data directories, writes predictions/scores, or presents V1 excerpts as V2.
 """
 from __future__ import annotations
@@ -34,24 +34,24 @@ def _load_verified(path):
         if not ev._local(path).is_file():
             raise ValueError()
     except (OSError, ValueError):
-        raise WagerError(503, 'control_not_found', '无法核验固定的 r3 效果统计文件。') from None
+        raise WagerError(503, 'control_not_found', '无法核验固定的 r4 效果统计文件。') from None
     try:
         raw = path.read_bytes()
         envelope = json.loads(raw, object_pairs_hook=ev._unique)
         if not isinstance(envelope, dict) or not isinstance(envelope.get('batch'), dict):
             raise ValueError('invalid envelope')
         if batch.digest(envelope['batch']) != ev.CONTROL_ID:
-            raise WagerError(409, 'control_digest_mismatch', '固定 r3 批次摘要不一致，不能使用。')
+            raise WagerError(409, 'control_digest_mismatch', '固定 r4 批次摘要不一致，不能使用。')
         if envelope.get('batch_id') != ev.CONTROL_ID:
-            raise WagerError(409, 'control_id_mismatch', '固定 r3 批次编号不一致，不能使用。')
+            raise WagerError(409, 'control_id_mismatch', '固定 r4 批次编号不一致，不能使用。')
         inspected = diagnostics.inspect(path)
         if inspected.get('batch_id') != ev.CONTROL_ID or raw != path.read_bytes():
-            raise WagerError(409, 'control_replay_conflict', '固定 r3 的重放结果与批次编号不一致。')
+            raise WagerError(409, 'control_replay_conflict', '固定 r4 的重放结果与批次编号不一致。')
         return envelope, inspected, raw
     except WagerError:
         raise
     except Exception as exc:
-        raise WagerError(409, 'control_invalid', f'固定 r3 文件未通过核验（{type(exc).__name__}）。') from None
+        raise WagerError(409, 'control_invalid', f'固定 r4 文件未通过核验（{type(exc).__name__}）。') from None
 
 
 def event_exists(event_id, path=None):
@@ -91,7 +91,7 @@ def _gap_reasons(gates, market):
         triggers = gate.get('triggers') if isinstance(gate.get('triggers'), list) else []
         result.append(_reason(
             str(code).lower(), gate.get('category') or '证据不足', gate.get('need') or '核对通过门槛',
-            str(triggers[0]) if triggers else '该门槛未通过', source='r3_gates', market=market))
+            str(triggers[0]) if triggers else '该门槛未通过', source='r4_gates', market=market))
     return result
 
 
@@ -102,7 +102,7 @@ def _quote_reason_objects(raw_reasons, market):
         triggers = item.get('triggers') if isinstance(item.get('triggers'), list) else []
         out.append(_reason(
             code.lower(), item.get('category') or '口径冲突', item.get('need') or '核对平台报价',
-            str(triggers[0]) if triggers else '报价不可核验', source='r3_quote', market=market))
+            str(triggers[0]) if triggers else '报价不可核验', source='r4_quote', market=market))
     return out
 
 
@@ -231,7 +231,7 @@ def _source_evidence_row(row, name, meta):
     meta = dict(meta) if isinstance(meta, dict) else meta
     return ev.source_evidence(
         name, meta, as_of=row.get('as_of'), cutoff=row.get('as_of'),
-        source_version='r3-frozen', content_hash=(meta.get('source_hash') if isinstance(meta, dict) else None),
+        source_version='r4-frozen', content_hash=(meta.get('source_hash') if isinstance(meta, dict) else None),
     )
 
 
@@ -246,10 +246,10 @@ def _v2_track(row, raw_event, all_choices):
         # insufficient with a missing-card reason; never promote it to pass.
         reasons = sort_reasons(_gap_reasons(row.get('gates'), market) + [_reason(
             'card_missing', '资料缺失', '保留可核对的 V2 冻结卡', '固定批次该玩法没有可核对的 V2 卡。',
-            source='r3_frozen', market=market)])
+            source='r4_frozen', market=market)])
         return {
-            'engine': 'program', 'origin': 'r3_frozen_replay', 'track_kind': 'v2_frozen_card',
-            'strategy_version': 'match_analysis_v2', 'protocol': 'r3-v2-frozen',
+            'engine': 'program', 'origin': 'r4_frozen_replay', 'track_kind': 'v2_frozen_card',
+            'strategy_version': 'match_analysis_v2', 'protocol': 'r4-v2-frozen',
             'market': market, 'original_status': 'insufficient', 'status': 'insufficient',
             'side': None, 'line': None, 'home_line': None, 'total_line': None,
             'raw_side': None, 'raw_line': None, 'confidence': None, 'probability': None,
@@ -328,15 +328,15 @@ def _v2_track(row, raw_event, all_choices):
     if status == 'insufficient':
         reasons = sort_reasons(reasons + [_reason(
             'insufficient', '证据不足', '核对 V2 未给出方向的具体原因', 'V2 冻结卡将该玩法标为资料不足。',
-            source='r3_frozen', market=market)])
+            source='r4_frozen', market=market)])
     if status == 'unrecognized' and not any(r['code'] == 'unrecognized' for r in reasons):
         reasons = sort_reasons(reasons + [_reason(
             'unrecognized', '口径冲突', '核对 V2 冻结卡的方向与点位', 'V2 冻结卡状态或侧别无法映射。',
-            source='r3_frozen', market=market)])
+            source='r4_frozen', market=market)])
     if own_estimate is None:
         reasons = sort_reasons(reasons + [_reason(
             'estimate_missing', '资料缺失', '核对 V2 冻结卡估分', 'V2 冻结卡没有可核对的估分。',
-            source='r3_frozen', market=market)])
+            source='r4_frozen', market=market)])
     scenarios, counterexample = calc.directional_scenarios(
         market, side if status in ('recommend', 'lean') else None,
         selected_line if status in ('recommend', 'lean') else None,
@@ -346,8 +346,8 @@ def _v2_track(row, raw_event, all_choices):
     # V2 pass with any unresolved gate never becomes a direction.  The frozen
     # card's own status is authoritative; diagnostics gates explain it.
     normalized = {
-        'engine': 'program', 'origin': 'r3_frozen_replay', 'track_kind': 'v2_frozen_card',
-        'strategy_version': 'match_analysis_v2', 'protocol': 'r3-v2-frozen',
+        'engine': 'program', 'origin': 'r4_frozen_replay', 'track_kind': 'v2_frozen_card',
+        'strategy_version': 'match_analysis_v2', 'protocol': 'r4-v2-frozen',
         'market': market,
         'original_status': str(choice.get('status')),
         'status': status, 'side': side, 'line': selected_line,
@@ -391,7 +391,7 @@ def _v1_excerpt(row):
     home, away = row.get('home'), row.get('away')
     if not before:
         reasons = [_reason('v1_excerpt_missing', '资料缺失', '保留可核对的 V1 历史摘录',
-                           '固定 r3 该玩法没有 V1 原始摘录。', source='r3-v1-excerpt', market=market)]
+                           '固定 r4 该玩法没有 V1 原始摘录。', source='r4-v1-excerpt', market=market)]
         return {'market': market, 'availability': 'missing', 'original_status': 'insufficient',
                 'status': 'insufficient', 'side': None, 'line': None, 'home_line': None,
                 'total_line': None, 'raw_side': None, 'raw_line': None, 'book': row.get('book'),
@@ -451,7 +451,7 @@ def _group_from_inspected(envelope, inspected, raw_bytes, event_id, *, market=No
     now = now or datetime.now(timezone.utc)
     rows = [r for r in inspected.get('rows', []) if r.get('event_id') == event_id]
     if not rows:
-        raise WagerError(404, 'event_not_found', '固定 r3 效果统计文件中没有该事件。')
+        raise WagerError(404, 'event_not_found', '固定 r4 效果统计文件中没有该事件。')
     rows = sorted(rows, key=lambda r: (r.get('market') != 'spread', r.get('market') != 'total'))
     # Two rows share event identity/as_of in the fixed batch; a mismatch is a conflict.
     identities = {(r.get('home'), r.get('away'), r.get('tip'), r.get('as_of')) for r in rows}
@@ -459,7 +459,7 @@ def _group_from_inspected(envelope, inspected, raw_bytes, event_id, *, market=No
     raw_by_event = _raw_event_index(envelope)
     raw_event, raw_odds_meta = raw_by_event.get(event_id, (None, None))
     if raw_event is None:
-        raise WagerError(409, 'control_raw_missing', '固定 r3 文件缺少该事件的原始盘口数据。')
+        raise WagerError(409, 'control_raw_missing', '固定 r4 文件缺少该事件的原始盘口数据。')
     blobs = envelope['batch']['inputs']['blobs']
     data = {name: blobs[meta['blob']] for name, meta in first['sources'].items()}
     event_tip = ev.parse_time(raw_event['commence_time'])
@@ -478,11 +478,11 @@ def _group_from_inspected(envelope, inspected, raw_bytes, event_id, *, market=No
     if len(identities) != 1 or len({r['market'] for r in rows}) != len(rows):
         identity_conflicts.append(_reason(
             'identity_conflict', '身份冲突', '两个玩法的比赛身份与截止时点必须一致',
-            '固定 r3 同一事件的玩法行给出了不同的比赛身份或 as_of。', source='r3_control'))
+            '固定 r4 同一事件的玩法行给出了不同的比赛身份或 as_of。', source='r4_control'))
     if (raw_event.get('home_team') != first.get('home') or raw_event.get('away_team') != first.get('away')):
         identity_conflicts.append(_reason(
             'identity_conflict', '身份冲突', '核对原始盘口与冻结卡的主客队',
-            '原始 odds 事件与冻结卡主客队不一致。', source='r3_control'))
+            '原始 odds 事件与冻结卡主客队不一致。', source='r4_control'))
     tip_ok = None
     try:
         tip_ok = compatible(schedule_tip, event_tip) and ev.parse_time(first.get('tip')) == event_tip
@@ -491,7 +491,7 @@ def _group_from_inspected(envelope, inspected, raw_bytes, event_id, *, market=No
     if not tip_ok:
         identity_conflicts.append(_reason(
             'identity_conflict', '时间或身份错误', '核对冻结卡与原始盘口的开赛时刻',
-            '冻结卡开赛时刻与原始 odds 事件不兼容。', source='r3_control'))
+            '冻结卡开赛时刻与原始 odds 事件不兼容。', source='r4_control'))
     # A future game must not have a score leaked even if a malformed label
     # claims final.  _result_from_label checks both clocks and now.
     if identity_conflicts:
@@ -508,7 +508,7 @@ def _group_from_inspected(envelope, inspected, raw_bytes, event_id, *, market=No
         source_rows.append(row)
     evidence_time = ev.timing(source_rows, first['as_of'])
     evidence_time.update(basis='frozen_replay_cutoff',
-                         note='r3 以原轮结束时刻作为重放截止。原程序具体读取时刻未知，来源上界仅证明最迟可得时间。')
+                         note='r4 以原轮结束时刻作为重放截止。原程序具体读取时刻未知，来源上界仅证明最迟可得时间。')
     valid = {r['source'] for r in source_rows if r['state'] == 'valid'}
     context = _context(data, day, home, away, valid)
     all_choices = {r.get('market'): r.get('choice') for r in rows}
@@ -527,7 +527,7 @@ def _group_from_inspected(envelope, inspected, raw_bytes, event_id, *, market=No
                             'judgment': None, 'estimate': None, 'tracks': {}, 'scenarios': [],
                             'counterexample': None, 'reasons': [_reason(
                                 'no_record', '资料缺失', '保留该玩法冻结卡与来源',
-                                '固定 r3 该事件没有此玩法行。', source='r3_control', market=m)],
+                                '固定 r4 该事件没有此玩法行。', source='r4_control', market=m)],
                             'primary_reason': None, 'postgame': {
                                 'result_state': result_info.get('state'), 'result_reason': result_info.get('reason'),
                                 'evaluations': {}, 'settled_count': 0, 'home_score': None,
@@ -578,8 +578,8 @@ def _group_from_inspected(envelope, inspected, raw_bytes, event_id, *, market=No
                              for k, v in (section.get('tracks') or {}).items()}
     group = {
         'kind': 'analyst_report', 'format': 'analyst-v1',
-        'group_id': f"r3:{ev.CONTROL_ID}:{event_id}",
-        'source': 'control_r3',
+        'group_id': f"r4:{ev.CONTROL_ID}:{event_id}",
+        'source': 'control_r4',
         'identity': {
             'event_id': event_id,
             'home': first.get('home'), 'away': first.get('away'),
@@ -596,19 +596,19 @@ def _group_from_inspected(envelope, inspected, raw_bytes, event_id, *, market=No
             'conflict': bool(identity_conflicts),
         },
         'origin': {
-            'source': 'r3_control', 'batch_id': ev.CONTROL_ID, 'file': ev.CONTROL_RELATIVE,
+            'source': 'r4_control', 'batch_id': ev.CONTROL_ID, 'file': ev.CONTROL_RELATIVE,
             'file_sha256': hashlib.sha256(raw_bytes).hexdigest(),
-            'protocol': 'r3-v2-frozen', 'replay': 'frozen_control_regeneration',
-            'note': '读取固定 r3 冻结批次；V2 逐行重放并核验摘要，V1 仅作独立标注的历史原始摘录。',
+            'protocol': 'r4-v2-frozen', 'replay': 'frozen_control_regeneration',
+            'note': '读取固定 r4 冻结批次；V2 逐行重放并核验摘要，V1 仅作独立标注的历史原始摘录。',
         },
-        'protocol': 'r3-v2-frozen',
+        'protocol': 'r4-v2-frozen',
         'evidence': source_rows,
         'evidence_time': evidence_time,
         'facts': first.get('evidence') or [], 'context': context,
         'factors': first.get('factors') or [],
         'reasons': _merge_reasons(identity_conflicts or [], []),
         'primary_reason': (identity_conflicts[0] if identity_conflicts else None),
-        'status_note': '固定效果统计 r3 只读报告：保留 V2 冻结判断状态、门槛与历史回放；不产生新的推荐、评分或现金判断。',
+        'status_note': '固定效果统计 r4 只读报告：保留 V2 冻结判断状态、门槛与历史回放；不产生新的推荐、评分或现金判断。',
         'as_of': first.get('as_of'),
         'markets': markets,
     }

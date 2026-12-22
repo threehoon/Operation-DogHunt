@@ -11,7 +11,7 @@ from test_lab_research import row
 
 
 class SummaryTests(unittest.TestCase):
-    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires the local frozen r3 batch')
+    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires the local frozen r4 batch')
     def test_frozen_replay(self):
         result = summary.report()
         self.assertEqual(result.pop('digest'), summary.batch.digest(result))
@@ -26,14 +26,14 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(round(sum(abs(r['actual']-r['candidate']) for r in common)/22, 2), expected)
             self.assertFalse(market['training']['A']['ready'])
 
-    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires the local frozen r3 batch')
+    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires the local frozen r4 batch')
     def test_unknown_collector_revision_stays_blocked(self):
         from app.services.strategy_lab import diagnostics
         with patch.object(summary.batch, 'engine', return_value=dict(summary.batch.engine(), unknown='1')):
             with self.assertRaisesRegex(ValueError, 'unverified strategy'):
                 diagnostics.verified_control(summary.CONTROL)
 
-    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires the local frozen r3 batch')
+    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires the local frozen r4 batch')
     def test_rejects_unregistered_but_self_consistent_replay(self):
         from app.services.strategy_lab import diagnostics
         envelope = json.loads(summary.CONTROL.read_bytes())

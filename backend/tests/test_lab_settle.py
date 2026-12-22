@@ -102,7 +102,7 @@ class EvaluateTests(unittest.TestCase):
 
 class SettlerTests(unittest.TestCase):
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.now = AT + timedelta(hours=3)
         self.settler = Settler(self.dir, lambda: self.now)
 

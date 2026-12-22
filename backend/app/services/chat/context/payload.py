@@ -8,7 +8,7 @@ from app.integrations.llm import ModelError
 from app.schemas.chat import ChatMessage, OddsSelection
 from app.schemas.odds import OddsBoard, OddsEvent
 from app.services.chat.context.teams import Focus, find_focus
-from app.services.match_analysis import analyze
+from app.services.match_analysis import analyze, rotation
 from app.services.odds.injuries import injury_context
 from app.services.odds.schedule import rest_context
 from app.services.odds.season import strength_context
@@ -61,7 +61,8 @@ def odds_context(board: OddsBoard, selection: OddsSelection | None, messages: li
 def build_payload(board: OddsBoard, selection: OddsSelection | None, messages: list[ChatMessage] | None = None,
                   history: list[tuple[str, Lines]] | None = None, schedule: dict | None = None,
                   injuries: dict | None = None, season: dict | None = None, team_stats: dict | None = None,
-                  stats: dict | None = None, *, as_of: datetime | None = None) -> dict:
+                  stats: dict | None = None, *, as_of: datetime | None = None,
+                  rotation_index: dict | None = None) -> dict:
     """返回完整资料，analysis 按原有结构推给网页和存档。
     stats 非空时写入 analysis_ms、cache_hits、cache_misses。"""
     as_of = as_of or datetime.now(timezone.utc)
@@ -115,7 +116,9 @@ def build_payload(board: OddsBoard, selection: OddsSelection | None, messages: l
         "team_efficiency": efficiency_context(team_stats, detailed, now=as_of) if few else None,
     }
     started = perf_counter()
-    inputs = {**sections, '_raw': {'schedule': schedule, 'season': season, 'team_stats': team_stats,
+    # 出场分钟索引随输入固定下来：固定批次回放不依赖当前可变的球员历史库。
+    minutes = rotation_index if rotation_index is not None else rotation.build_index()
+    inputs = {**sections, 'rotation': minutes, '_raw': {'schedule': schedule, 'season': season, 'team_stats': team_stats,
                                    'extras': board.extras.model_dump() if board.extras else None},
               '_clock': {'now': as_of, 'stale': board.stale}}
     analysis = analyze(board, full, selection.bookmaker_key if selection else None, signals, inputs, history, stats) if few else None

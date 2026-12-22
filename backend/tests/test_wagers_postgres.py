@@ -387,7 +387,7 @@ class WagersPostgresTests(unittest.TestCase):
                       'book': 'alpha', 'scenarios': [{'label': '慢', 'value': 222}, {'label': '快', 'value': 228}]},
         }
         from app.core.config import Settings
-        settings = Settings(_env_file=None, forecast_archive=True, chat_agent_mode=False, model_name='offline',
+        settings = Settings(_env_file=None, forecast_archive=True, chat_agent_mode=False, chat_analyst_pass=False, model_name='offline',
                             model_api_key='test', model_base_url='http://localhost', memory_mode='off', memory_write=False)
         self.http.app.dependency_overrides[effective_chat_settings] = lambda: settings
 
@@ -484,7 +484,7 @@ class WagersPostgresTests(unittest.TestCase):
         from test_forecast_archive import chat_data
 
         if not summary.CONTROL.is_file():
-            self.skipTest('requires local r3 control')
+            self.skipTest('requires local r4 control')
         request_id = str(uuid4())
         archive.archive_chat(**chat_data(request_id))
         run = archive.get_run(request_id)

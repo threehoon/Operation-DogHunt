@@ -44,7 +44,7 @@ class EvolutionTests(unittest.TestCase):
         self.manifest.write_text(json.dumps(dict(days=list(map(str, days)))))
         self.settings.research_inputs = self.manifest
 
-    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires local frozen r3')
+    @unittest.skipUnless(summary.CONTROL.is_file(), 'requires local frozen r4')
     def test_control_is_only_diagnostic_and_hash_is_reproducible(self):
         body = self.get()
         self.assertFalse(body.pop('review')['available'])

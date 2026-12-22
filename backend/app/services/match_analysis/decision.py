@@ -1,4 +1,4 @@
-"""把独立比分、反证与报价分开。情景是否跨线决定能否保留方向，不是按理由投票。"""
+"""把独立比分、反证与报价分开。中心情景跨线决定能否保留方向，压力测试只披露，不按理由投票。"""
 from math import floor, sqrt
 from statistics import quantiles
 
@@ -13,9 +13,10 @@ def matchup(model: Fit, home: str, away: str, efficiency: dict, league: float | 
             evidence: list[str], missing: list[str]) -> dict[str, list[dict]]:
     cases: dict[str, list[dict]] = {TOTAL: [], SPREAD: []}
 
-    def scenario(label: str, h: float, a: float) -> None:
+    def scenario(label: str, h: float, a: float, stress: bool = False) -> None:
+        # stress 是标准化压力测试，只披露、不参与情景跨线否决。
         for key, value in ((TOTAL, h+a), (SPREAD, h-a)):
-            cases[key].append({'label': label, 'value': round(value, 1)})
+            cases[key].append({'label': label, 'value': round(value, 1), 'stress': stress})
 
     base = model.predict(home, away)
     if not base:
@@ -61,7 +62,7 @@ def matchup(model: Fit, home: str, away: str, efficiency: dict, league: float | 
         # 标准化压力测试：假设每百回合出手 100 次、罚球不变，只改变一侧的 eFG%。
         # 不用缺失的真实 FGA 伪造得分，也不将该修正叠加进中心估计。
         delta = 2 * pace * (allowed-shooting) / 100
-        scenario(f'{name}队按对手限制命中率（每回合一投）', h+delta if own_home else h, a if own_home else a+delta)
+        scenario(f'{name}队按对手限制命中率（每回合一投）', h+delta if own_home else h, a if own_home else a+delta, stress=True)
     return cases
 
 
@@ -97,6 +98,7 @@ def decide(event: OddsEvent, book: str | None, market: str, consensus: float | N
     _, platform_key, point, outcomes = min(quotes, key=lambda q: q[:2])
     threshold = -point if spread else point
     reasons = list(blockers)
+    stress_note = ''
     errors = model.errors[market]
     result = Decision(market, 'Pass', point, platform_key, '未评级', '', scenarios=scenarios, sample=len(errors))
     if not (scores := model.predict(event.home_team, event.away_team)):
@@ -106,7 +108,12 @@ def decide(event: OddsEvent, book: str | None, market: str, consensus: float | N
         result.estimate = estimate
         direction = 1 if estimate > threshold else -1
         side = positive if direction == 1 else negative
-        contrary = [s for s in scenarios if (s['value']-threshold)*direction <= 0]
+        # 只有中心情景能否决方向；标准化压力测试跨线只披露，不参与否决。
+        contrary = [s for s in scenarios if not s.get('stress') and (s['value']-threshold)*direction <= 0]
+        stress = [s for s in scenarios if s.get('stress') and (s['value']-threshold)*direction <= 0]
+        if stress:
+            listed = '、'.join(f'{s["label"]} {s["value"]:g}' for s in stress)
+            stress_note = f'压力测试跨线（仅披露，不参与否决）：{listed}，对照 {threshold:g}'
         if estimate == threshold:
             reasons.append('估计与盘口相同')
         elif contrary:
@@ -135,6 +142,8 @@ def decide(event: OddsEvent, book: str | None, market: str, consensus: float | N
                 result.probability = round(wins/n, 4)
                 result.basis = ['opponent_adjusted', 'rolling_errors']
                 result.confidence_reason = f'情景同向，历史误差重放 {wins}/{n}，未校准，非实盘胜率'
+                if stress_note:
+                    result.confidence_reason += f'；{stress_note}'
     if reasons:
-        result.confidence_reason = '；'.join(dict.fromkeys(reasons))
+        result.confidence_reason = '；'.join(dict.fromkeys(reasons + ([stress_note] if stress_note else [])))
     return result

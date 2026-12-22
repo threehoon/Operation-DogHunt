@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目交接"
+  short_description: "读取项目交接，在明确授权后写入记录并维护索引"
+  default_prompt: "请用 $session-handoff 查看项目交接，梳理与当前任务相关的进度和待办。"

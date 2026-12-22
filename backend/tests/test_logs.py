@@ -37,7 +37,7 @@ class FileLogCase(unittest.TestCase):
     """每个测试写到自己的临时目录，结束后移除文件 handler。"""
 
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="doghunt-logs-"))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="doghunt-logs-")))
         applog.configure_files(self.root / "logs", self.root / "traces")
         self.addCleanup(applog.shutdown_files)
 
@@ -270,7 +270,7 @@ class ReaderTests(unittest.TestCase):
             handle.write("不是 JSON 的坏行\n")
 
     def test_grouping_children_filters_and_paging(self):
-        folder = Path(tempfile.mkdtemp()) / "logs"
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "logs"
         http = lambda tid, ts, path, status: {"ts": ts, "level": "INFO" if status < 400 else "WARNING", "trace_id": tid, "event": "http.request",
                                                "msg": "", "data": {"method": "POST", "path": path, "status": status, "ms": 5, "outcome": "done"}}
         self.write(folder, "2026-11-15", [
@@ -301,7 +301,7 @@ class ReaderTests(unittest.TestCase):
 
     def test_running_chat_is_listed_as_chat(self):
         # 流式回答传完之前还没有 http.request 这一条
-        folder = Path(tempfile.mkdtemp()) / "logs"
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "logs"
         self.write(folder, "2026-11-15", [
             {"ts": "2026-11-15T10:00:00.000+08:00", "level": "INFO", "trace_id": "eeeeeeeeeeee", "event": "chat.context", "msg": ""},
             {"ts": "2026-11-15T10:00:01.000+08:00", "level": "INFO", "trace_id": "eeeeeeeeeeee", "event": "llm.start", "msg": ""},
@@ -310,7 +310,7 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual([(s["trace_id"], s["status"]) for s in listing["items"]], [("eeeeeeeeeeee", "running")])
 
     def test_detail_stops_reading_older_days_once_found(self):
-        folder = Path(tempfile.mkdtemp()) / "logs"
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "logs"
         row = lambda tid, ts: {"ts": ts, "level": "INFO", "trace_id": tid, "event": "chat.context", "msg": ""}
         # 调用跨过午夜：前一天开始，当天结束；再往前两天的文件与它无关
         self.write(folder, "2026-11-15", [row("ffffffffffff", "2026-11-15T00:00:01.000+08:00")])

@@ -910,7 +910,7 @@ class MilvusStartupTests(unittest.TestCase):
 class ImportBoundaryTests(unittest.TestCase):
     def test_import_guard_keeps_concurrent_env_changes(self):
         """用一个假的 pymilvus 包：导入时调 load_dotenv()（应被跳过），同时模拟别的线程改环境变量（应保留）。"""
-        folder = Path(tempfile.mkdtemp(prefix="doghunt-fake-pymilvus-"))
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="doghunt-fake-pymilvus-")))
         (folder / "pymilvus").mkdir()
         (folder / "pymilvus" / "__init__.py").write_text(
             "import os\nfrom dotenv import load_dotenv\nload_dotenv()\n"

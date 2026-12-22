@@ -716,12 +716,9 @@ class ChatPromptTests(unittest.TestCase):
     """聊天提示词文件、锁文件与改版记录；在临时目录造坏文件，不改仓库里的文件。"""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.dir = self.tmp / "chat"
         shutil.copytree(chat_prompt.CHAT_DIR, self.dir)
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp)
 
     def path(self, stem):
         return chat_prompt.version_path(self.dir, stem)

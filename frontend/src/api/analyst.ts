@@ -154,7 +154,7 @@ function validPayload(path: string, data: unknown): boolean {
   const id = decodeURIComponent(resource.split('/').pop() ?? '')
   const params = new URLSearchParams(query)
   if (params.has('request_id') && data.origin.request_id !== params.get('request_id')) return false
-  if (resource.startsWith('/control/') && data.source !== 'control_r3') return false
+  if (resource.startsWith('/control/') && data.source !== 'control_r4') return false
   let found = false
   for (const section of data.markets) {
     if (!object(section) || !object(section.tracks) || !Array.isArray(section.reasons) ||

@@ -12,7 +12,7 @@ from statistics import fmean
 from app.integrations.odds import PROJECT_ROOT
 from app.schemas.chat import OddsSelection
 from app.services.chat.context.payload import build_payload
-from app.services.match_analysis import forecast, decision
+from app.services.match_analysis import forecast, decision, rotation
 from app.services.odds.board import build_board, parse_time, STALE_SECONDS
 from app.services.odds.schedule import us_date
 from app.services.odds.signals import event_lines, market_signals, HISTORY_LIMIT
@@ -249,7 +249,8 @@ def collect(root):
             audit.append(dict(ref, reason=str(exc), source=name))
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             audit.append(dict(ref, reason='invalid_snapshot', detail=type(exc).__name__))
-    return dict(games=games, blobs=blobs, audit=audit)
+    return dict(games=games, blobs=blobs, audit=audit,
+                rotation=rotation.build_index(root / 'injuries' / 'previous_boxes'))
 
 
 def predictions(inputs):
@@ -261,7 +262,8 @@ def predictions(inputs):
         book = old['book']
         selection = OddsSelection(event_id=key, bookmaker_key=book) if book else None
         history = [(h['fetched_at'], h['lines']) for h in g['history']]
-        new = build_payload(board, selection, history=history, as_of=at, **sources)['analysis'][key]
+        new = build_payload(board, selection, history=history, as_of=at,
+                            rotation_index=inputs.get('rotation'), **sources)['analysis'][key]
         rows.append(dict(event_id=key, as_of=g['as_of'], before=old, after=new))
     return rows
 

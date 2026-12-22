@@ -1,4 +1,4 @@
-"""Read-only analyst reports: fixed r3 control + ordinary chat archive."""
+"""Read-only analyst reports: fixed r4 control + ordinary chat archive."""
 
 import _isolation  # noqa: F401
 import unittest
@@ -47,7 +47,7 @@ class ControlReportTests(AnalystApiBase):
     def setUp(self):
         super().setUp()
         if not control.CONTROL_PATH.is_file():
-            self.skipTest('fixed r3 control batch is not present in this checkout')
+            self.skipTest('fixed r4 control batch is not present in this checkout')
 
     def test_control_events_and_report_are_read_only_and_separate_v1(self):
         before = self.counts()
@@ -57,8 +57,8 @@ class ControlReportTests(AnalystApiBase):
         response = self.http.get(f'{PREFIX}/reports/control/events/{CONTROL_EVENT}')
         self.assertEqual(response.status_code, 200)
         group = response.json()
-        self.assertEqual(group['source'], 'control_r3')
-        self.assertEqual(group['origin']['protocol'], 'r3-v2-frozen')
+        self.assertEqual(group['source'], 'control_r4')
+        self.assertEqual(group['origin']['protocol'], 'r4-v2-frozen')
         self.assertEqual(group['counts']['tracks'], 2)
         self.assertEqual(group['counts']['historical_excerpt_only'], 2)
         self.assertEqual([m['market'] for m in group['markets']], ['spread', 'total'])
@@ -191,7 +191,7 @@ class ArchiveReportTests(AnalystApiBase):
         self.assertEqual(missing.json()['code'], 'run_not_found')
 
     def test_control_and_chat_same_event_are_not_merged(self):
-        # Simulate the event also existing in the fixed r3 batch; the chat run
+        # Simulate the event also existing in the fixed r4 batch; the chat run
         # itself stays intact and must remain reachable only by its request_id.
         with patch.object(control, 'event_exists', return_value=True), patch.object(control, 'report_for_event') as fixed:
             conflict = self.http.get(f'{PREFIX}/reports/events/a')
@@ -271,7 +271,7 @@ class ArchiveReportTests(AnalystApiBase):
 
 
 class AnalystRegression(AnalystApiBase):
-    """Synthetic fixtures, except the explicitly pinned r3 replay."""
+    """Synthetic fixtures, except the explicitly pinned r4 replay."""
 
     base = '/api/statistics/analyst'
 
@@ -296,10 +296,10 @@ class AnalystRegression(AnalystApiBase):
 
     def test_t02_t09_t10_real_control(self):
         if not control.CONTROL_PATH.is_file():
-            self.skipTest('requires local r3')
+            self.skipTest('requires local r4')
         import hashlib
         before = control.CONTROL_PATH.read_bytes()
-        self.assertEqual(hashlib.sha256(before).hexdigest(), '2e42ddcc02cddb88debbf0f7f06116324187cfc4e90962487b235e42dca34f2e')
+        self.assertEqual(hashlib.sha256(before).hexdigest(), 'e1cc0a6b56336e9f81d928966282bd5944997137f1e1ffd27f34bf1072a2762d')
         envelope, inspected, raw = control._load_verified(None)
         self.assertEqual(inspected['batch_id'], ev.CONTROL_ID)
         for m in ('spread', 'total'):
@@ -307,13 +307,18 @@ class AnalystRegression(AnalystApiBase):
             self.assertEqual(inspected['summary'][m]['all']['n'], 23)
         batch = self.http.get(self.base + '/control').json()
         self.assertEqual(len(batch['events']), 23)
-        for m in ('spread_quote', 'total_quote'):
+        for m, scorable in (('spread_quote', 0), ('total_quote', 1)):
             c = batch['readiness'][m]
-            self.assertEqual((c['valid'], c['scorable'], c['reasons']), (9, 0, {'stale': 14}))
+            self.assertEqual((c['valid'], c['scorable'], c['reasons']), (9, scorable, {'stale': 14}))
         for event in batch['events']:
             report = control._group_from_inspected(envelope, inspected, raw, event['event_id'])
-            self.assertEqual(report['counts']['outcomes']['pass'], 2)
-            self.assertIsNone(report['counts']['hit_rate'])
+            outcomes = report['counts']['outcomes']
+            if event['event_id'] == '968478b41b6e76e76d67c222a52b2506':
+                self.assertEqual((outcomes['pass'], outcomes['win']), (1, 1))
+                self.assertEqual(report['counts']['hit_rate'], 1.0)
+            else:
+                self.assertEqual(outcomes['pass'], 2)
+                self.assertIsNone(report['counts']['hit_rate'])
             for section in report['markets']:
                 self.assertNotIn('historical_v1_excerpt', section['postgame']['evaluations'])
         group = self.http.get(self.base + '/control/' + CONTROL_EVENT).json()

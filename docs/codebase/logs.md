@@ -2,13 +2,33 @@
 
 [返回父块](../../CODEBASE.md)
 
+## 本场官方表优先（2026-12-17 增量，`dc63753` 加工作区）
+
+[聊天服务](../../backend/app/services/chat/service.py) 的 `_build` 在联网核对时写入 `sources.injury_fallback.enabled/used`。`official_report` 记录当前版本与网络失败时采用的缓存状态。检查未提交与备用是否分列要读 `injuries.events`。`previous_box_N.cached` 为真时使用之前的终场记录。`previous_boxes` 仅证实正出场分钟，不能以未列出判缺阵。
+
+专项 `unittest` 353 项通过。验证范围、命令、全量遗留问题和实测见[无 DunkAPI 测试](../handoff/2026-12-17-NBA官方伤病优先与无DunkAPI实测.md)。
+
+## 逐场证据和战绩识别（2026-12-17 增量，`dc63753` 加工作区）
+
+[聊天服务](../../backend/app/services/chat/service.py) 的 `_pregame_checks` 记 `chat.injury_report`，`_build` 记报告时间和逐场核实结果。推演 `analyst.web.searches[]` 增加 `attempts`、`dropped`、`supplemental_failed` 和 `omitted_reasons`。[检索工具](../../backend/app/services/chat/tools.py) 的 `web` 分开记录正文日期缺失、其他日期或年份、只在标题或链接出现、来源不足、未来发布时间和结果长度超限的数量。`omitted` 不含前置去重、空摘要和禁用来源。旧记录没有这些细项，不推算历史逐条原因。
+
+已实现，部署本机 Docker。2026-12-17 后端专项 `unittest` 323 项通过。完整命令、全量测试的 7 项遗留失败及实测边界见[核对记录](../handoff/2026-12-17-官方伤病与出场核对实测.md)。
+
+## 聊天复核与检索存档（2026-12-17，本机 Docker 已部署）
+
+[聊天服务](../../backend/app/services/chat/service.py) 的 `_finish` 在本轮发生撤回时写 `withdrawn`，键为玩法，值为撤回原因。`analyst.web.searches[]` 中 `omitted` 记录未进入推演的结果数，`sources[].evidence` 标记候选。`instructions` 保留复核输入和知识库标记，Agent 的工具附加内容仍保留，知识库正文不重复写入。调用存档可能含查询与后台核查材料。[预测档案](backend.md) 另走限定字段，不复制查询和内部备忘录。推演异常按异常对象或停止原因记日志。
+
+[改动前的同场基线](../handoff/2026-12-17-Docker部署与独行侠76人实测.md)。两条调用记录及本机日志接口均核对。`04ff194f102b` 搜索后推演连接失败，自动降级。`6b2e9e25d943` 推演完成。两次存档均保留知识库标记和每轮检索省略数。
+
+[部署前验收与边界](../handoff/2026-12-17-知识库与联网预测复核.md)
+
 | 项目 | 当前记录 |
 | --- | --- |
 | 模块标识 | logs |
-| 核对日期 | 2026-11-15（Asia/Shanghai） |
-| 核对范围 | 后端 `core/applog.py`、`core/trace_middleware.py`、`services/logs/reader.py`、`routes/logs.py`、`tests/test_logs.py`；前端 `/logs` 页面只核对了入口、刷新常量和文件位置，界面细节沿用 2026-11-15 前端子块原记录 |
+| 核对日期 | 2026-12-17 增量核对聊天复核与检索存档（`dc63753` 加工作区）。2026-12-15 增量核对聊天存档与分析师报告，其他记录沿用 2026-11-15 |
+| 核对范围 | 2026-12-17 的聊天复核与检索存档见本页首节。后端 `core/applog.py`、`core/trace_middleware.py`、`services/logs/reader.py`、`routes/logs.py`、`tests/test_logs.py`；前端增量核对 LogsView、TraceChatArchive、AnalysisCards 的调用编号传递和切换 |
 | 实现状态 | 已实现：每个请求和后台任务都有调用编号，写结构化日志；聊天另存完整存档；本机可在 `/logs` 页面查看 |
-| 验证程度 | 本轮运行验证：后端离线测试通过（test_logs 18 项）；前端构建与浏览器检查为 2026-11-15 历史记录，本轮未重跑 |
+| 验证程度 | 2026-12-17 工作区与本机部署检查见本页首节。历史记录如下。本机 Docker 构建及 Chrome 390/1440 核对通过。真实存档只验证 V1，V2 采用隔离重放 |
 
 ## 负责什么
 
@@ -79,6 +99,8 @@
 
 ## 前端查看页
 
+[LogsView](../../frontend/src/views/LogsView.vue) 按选中的调用编号重建 [TraceChatArchive](../../frontend/src/components/logs/TraceChatArchive.vue)。编号与存档内的 `trace_id` 相同才交给聊天卡，防止展开另一轮的[分析师报告](analyst.md)。缺号、冲突、V1 旧卡仍可读原存档，不按队名或最近比赛猜测。
+
 - 入口：
   - 侧栏底部 `rail-logs`；
   - Ctrl/⌘+K 命令 `logs`；
@@ -108,6 +130,7 @@
 
 | 日期 | 方式或命令 | 实际结果与边界 |
 | --- | --- | --- |
+| 2026-12-15 | 本机 Docker 和隔离 PostgreSQL | 390、1440 宽度下旧卡不请求报告，重放 V2 存档只在展开时读取一次，与聊天和所选预测同组。 |
 | 2026-11-15 | `cd backend && uv run --locked python -m unittest discover -s tests` | 本轮运行：175 项通过，其中 test_logs 20 项（含存档的 `analysis_cards` 和 `chat.context` 的 analysis_ms、带换行的编号被拒、进行中聊天归为 chat、详情读到不含该编号的前一天就停） |
 | 2026-11-15 | 日志功能上线时的真实聊天 | 历史记录：当时 126 项测试通过；trace `5692be868234` 组装资料 35ms、首字 8.3s、总用时 10.3s，输入 19564、输出 287 token，存档 67KB；检查日志和存档，未发现密钥 |
 | 2026-11-15 | 正在运行的后端 8000（`--reload`） | 本轮运行：`/logs/traces/3b96855dead9%0A` 返回 404；同一编号不带换行时返回聊天详情（6 条记录、有存档）；当天 chat 类 3 条 |
